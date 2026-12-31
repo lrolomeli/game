@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  ARENA_META,
   BALL_PACKS,
   MAPS,
   MAX_PLAYER_LEVEL,
@@ -69,11 +70,18 @@ import {
   maxHpWithSkills,
   applyDeathXpPenalty,
   canEnterDungeon,
+  CAPABILITY_INFO,
+  CHALLENGE_INFO,
+  capabilityForRole,
+  challengeCapability,
+  dungeonChallenges,
   dungeonScaling,
   MAX_PARTY_SIZE,
   partyXpMultiplier,
   scaledEnemyCount,
   type DungeonBossDef,
+  type DungeonCapability,
+  type DungeonChallengeKind,
   type DungeonDef,
   type DungeonEventKind,
   type DungeonOutcome,
@@ -306,6 +314,11 @@ interface DungeonRun {
   portalRunes: TilePos[];
   portalOpen: boolean;
   portalWaitingCount: number;
+  /** Prueba del nivel actual: asedio, exploración o una capacidad de clase. */
+  challengeKind: DungeonChallengeKind;
+  seals: Array<{ id: string; x: number; y: number; capability: DungeonCapability; done: boolean }>;
+  challengeDone: boolean;
+  nextPulseAt: number;
 }
 
 interface RoomPortal {
@@ -1379,7 +1392,11 @@ export class GameServer {
   }
 
   private dungeonFloorName(run: DungeonRun): string {
-    return `Nivel ${run.floorIndex}/${run.totalFloors} · ${this.dungeonPuzzleMeta(run.puzzleMode).title}`;
+    const title =
+      run.challengeKind === 'asedio'
+        ? this.dungeonPuzzleMeta(run.puzzleMode).title
+        : CHALLENGE_INFO[run.challengeKind].title;
+    return `Nivel ${run.floorIndex}/${run.totalFloors} · ${title}`;
   }
 
   private currentFloorBosses(run: DungeonRun): DungeonBossDef[] {
@@ -1435,7 +1452,10 @@ export class GameServer {
       nextWaveInMs: run.nextWaveAt === Infinity ? null : Math.max(0, run.nextWaveAt - now),
       timeLeftMs: Math.max(0, run.def.timeLimitMs - (now - run.startedAt)),
       enemiesLeft: room.wilds.size,
-      altar: { x: run.def.altar.x, y: run.def.altar.y, hp: run.altarHp, maxHp: run.altarMaxHp },
+      altar:
+        run.challengeKind === 'asedio'
+          ? { x: run.def.altar.x, y: run.def.altar.y, hp: run.altarHp, maxHp: run.altarMaxHp }
+          : null,
       bossSpawnId: run.bossSpawnId,
       bossName: run.bossSpawnId ? this.currentFloorBosses(run).map((boss) => boss.name).join(' y ') : null,
       rocks: run.rocks.map((rock) => ({ id: rock.id, x: rock.x, y: rock.y, onPlate: rock.onPlate })),
@@ -1464,6 +1484,14 @@ export class GameServer {
         total: run.puzzle.length,
         collected: run.puzzle.filter((rune) => rune.collected).length,
         runes: run.puzzle.map((rune) => ({ ...rune })),
+      },
+      challenge: {
+        kind: run.challengeKind,
+        title: CHALLENGE_INFO[run.challengeKind].title,
+        hint: CHALLENGE_INFO[run.challengeKind].hint,
+        done: run.challengeDone,
+        pulseInMs: run.nextPulseAt === Infinity ? null : Math.max(0, run.nextPulseAt - now),
+        seals: run.seals.map((seal) => ({ ...seal })),
       },
       portal: {
         x: run.portal.x,
@@ -1655,13 +1683,19 @@ export class GameServer {
   private portalRequiredPlayers(run: DungeonRun, room: Room): number {
     const alive = [...room.sessions.values()].filter((session) => session.profile && !session.profile.downed);
     const hasAdmin = alive.some((session) => session.profile?.admin);
-    if (hasAdmin) return Math.min(run.def.minParty, Math.max(1, alive.length));
-    return run.def.minParty;
+    const needed = Math.min(run.def.minParty, Math.max(1, run.portalRunes.length));
+    if (hasAdmin) return Math.min(needed, Math.max(1, alive.length));
+    return needed;
   }
 
   private setupDungeonFloor(run: DungeonRun, map: GameMapDef, floor: number): void {
     const features = run.def.features;
+    const challengeKind = dungeonChallenges(run.def)[floor - 1] ?? 'asedio';
     run.floorIndex = floor;
+    run.challengeKind = challengeKind;
+    run.challengeDone = challengeKind === 'asedio' || challengeKind === 'exploracion';
+    run.seals = [];
+    run.nextPulseAt = Infinity;
     run.puzzleMode = features.puzzleModes[floor - 1] ?? this.dungeonFloorMode(floor);
     run.puzzle = this.createDungeonPuzzle(map, 3 + floor, run.puzzleMode);
     run.puzzleSolved = false;
@@ -1754,6 +1788,21 @@ export class GameServer {
     if (run.rocks.length > 0) extras.push('Empuja las rocas sobre las placas de presión para desbloquear el portal.');
     if (features.ambushFloors.includes(floor)) extras.push('Una emboscada acecha tras la primera oleada.');
     run.story = `Nivel ${floor} de ${run.def.name}: ${modeFlavor} Vence a ${threatName}.${extras.length > 0 ? ` ${extras.join(' ')}` : ''}`;
+    if (challengeKind !== 'asedio' && challengeKind !== 'exploracion') {
+      run.puzzle = [];
+      run.puzzleSolved = true;
+      run.rocks = [];
+      run.rocksSolved = true;
+      run.pathPuzzle = null;
+      run.pathSolved = true;
+      run.events = [];
+      this.setupDungeonChallenge(run, map, floor, Date.now());
+      run.story = `Nivel ${floor} de ${run.def.name}: ${CHALLENGE_INFO[challengeKind].title}. ${CHALLENGE_INFO[challengeKind].hint}`;
+    }
+    if (challengeKind !== 'asedio') {
+      run.nextWaveAt = Infinity;
+      run.bossSpawned = false;
+    }
   }
 
   private pathTileSides(rotation: number): number[] {
@@ -2631,7 +2680,8 @@ export class GameServer {
     if (forceSolo) memberSessions = [session];
     else if (memberSessions.length === 0 && (profile.admin || def.minParty <= 1)) memberSessions.push(session);
     const levels = memberSessions.map((s) => s.profile!.level);
-    const check = canEnterDungeon(def, levels, memberSessions.length);
+    const roles = memberSessions.map((s) => s.profile!.role);
+    const check = canEnterDungeon(def, levels, memberSessions.length, roles);
     if (!check.ok && !profile.admin) {
       this.sendError(session, check.code, check.message);
       return;
@@ -2683,6 +2733,10 @@ export class GameServer {
       portalRunes: [],
       portalOpen: false,
       portalWaitingCount: 0,
+      challengeKind: 'asedio',
+      seals: [],
+      challengeDone: true,
+      nextPulseAt: Infinity,
     };
     this.setupDungeonFloor(run, arenaForRun, 1);
     const offsets: Array<[number, number]> = [
@@ -2722,12 +2776,18 @@ export class GameServer {
       memberProfile.downed = false;
       memberProfile.hp = memberProfile.maxHp;
       let spot = base;
-      for (const [dx, dy] of offsets) {
-        const candidate = { x: base.x + dx, y: base.y + dy };
-        if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
-        if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
-        spot = candidate;
-        break;
+      if (run.challengeKind === 'salas') {
+        const seal = run.seals.find((entry) => entry.capability === capabilityForRole(memberProfile.role));
+        const zones = seal ? this.salasSpawnSpots(arenaMap, seal) : [];
+        spot = zones.find((p) => !placed.some((q) => q.x === p.x && q.y === p.y)) ?? base;
+      } else {
+        for (const [dx, dy] of offsets) {
+          const candidate = { x: base.x + dx, y: base.y + dy };
+          if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
+          if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
+          spot = candidate;
+          break;
+        }
       }
       placed.push(spot);
       memberProfile.x = spot.x;
@@ -3146,6 +3206,7 @@ export class GameServer {
       this.collectDungeonRune(session, room, now);
       this.collectDungeonEvent(session, room, now);
       this.rotateDungeonPath(session, room);
+      this.checkDungeonSealsAt(session, room, now, false);
       this.tryUseWorldPortal(session, room);
     }
   }
@@ -3326,6 +3387,7 @@ export class GameServer {
     const weapon = WEAPON_CATALOG[profile.weapon];
     session.nextAttackAt = now + Math.max(100, Math.round(weapon.cooldownMs / this.attackSpeedMultiplier(session, profile, now)));
     profile.dir = dir;
+    this.breakStealth(session, now);
 
     const map = getMap(profile.mapId);
     const wildsArray = [...room.wilds.values()];
@@ -4343,6 +4405,24 @@ export class GameServer {
       this.sendError(session, 'NO_TARGET', 'No hay nadie caído que resucitar.');
       return;
     }
+    const preFacing: Direction = dir ?? profile.dir;
+    const teleportEffect = skill.effects.find((e) => e.kind === 'teleport');
+    const teleportLanding = teleportEffect
+      ? this.computeTeleportLanding(profile, room, preFacing, this.abilityEffectValue(teleportEffect, rank))
+      : null;
+    if (teleportEffect && !teleportLanding) {
+      this.sendError(session, 'NO_TARGET', 'No hay ninguna casilla transitable en esa dirección dentro del alcance de Traslación.');
+      return;
+    }
+    const precisionEffect = skill.effects.find((e) => e.kind === 'precision');
+    if (precisionEffect) {
+      const run = this.dungeonRuns.get(room.key) ?? null;
+      const seal = this.findPrecisionSeal(run, profile, preFacing, this.abilityEffectValue(precisionEffect, rank));
+      if (!seal) {
+        this.sendError(session, 'NO_TARGET', 'No hay ningún sello de puntería en esa dirección dentro del alcance.');
+        return;
+      }
+    }
 
     let spentMana = false;
     const manaCost = skillManaCost(skill, rank);
@@ -4487,6 +4567,67 @@ export class GameServer {
           payload.revivedPlayerId = targetProfile.id;
           break;
         }
+        case 'stealth': {
+          const duration = value;
+          this.applyEffect(session, {
+            skillId,
+            kind: 'stealth',
+            value: 1,
+            expiresAt: now + duration,
+            sourceId: profile.id,
+            sourceName: profile.name,
+          });
+          effectsChanged = true;
+          payload.kind = 'stealth';
+          payload.durationMs = duration;
+          break;
+        }
+        case 'colossus': {
+          const duration = value;
+          this.applyEffect(session, {
+            skillId,
+            kind: 'colossus',
+            value: 4,
+            expiresAt: now + duration,
+            sourceId: profile.id,
+            sourceName: profile.name,
+          });
+          effectsChanged = true;
+          payload.kind = 'colossus';
+          payload.durationMs = duration;
+          break;
+        }
+        case 'teleport': {
+          if (teleportLanding) {
+            profile.x = teleportLanding.x;
+            profile.y = teleportLanding.y;
+            profile.dir = facing;
+            this.broadcast(
+              room,
+              { type: 'player:moved', playerId: profile.id, seq: session.lastSeq, x: profile.x, y: profile.y, dir: facing },
+              profile.id,
+            );
+            this.send(session, {
+              type: 'player:corrected',
+              seq: session.lastSeq,
+              x: profile.x,
+              y: profile.y,
+              dir: facing,
+            });
+            this.checkDungeonSealsAt(session, room, now, true);
+            this.commitProfile(session);
+            this.sendProfile(session);
+          }
+          payload.kind = 'teleport';
+          break;
+        }
+        case 'precision': {
+          const run = this.dungeonRuns.get(room.key) ?? null;
+          const seal = this.findPrecisionSeal(run, profile, facing, value);
+          if (run && seal) this.activateDungeonSeal(run, room, seal, profile, now);
+          payload.kind = 'precision';
+          break;
+        }
         case 'freeze':
           freezeMs = Math.max(freezeMs, effect.durationMs ?? 0);
           break;
@@ -4498,6 +4639,7 @@ export class GameServer {
       }
     }
 
+    if (special) this.breakStealth(session, now);
     if (!special) {
       this.broadcast(room, payload);
     } else {
@@ -4612,6 +4754,27 @@ export class GameServer {
       this.commitProfile(session);
       this.sendProfile(session);
     }
+  }
+
+  private computeTeleportLanding(
+    profile: PlayerProfile,
+    room: Room,
+    dir: Direction,
+    range: number,
+  ): TilePos | null {
+    const map = getMap(profile.mapId);
+    const delta = deltaFor(dir);
+    let landing: TilePos | null = null;
+    for (let step = 1; step <= range; step++) {
+      const x = profile.x + delta.x * step;
+      const y = profile.y + delta.y * step;
+      if (x < 0 || y < 0 || x >= map.width || y >= map.height) break;
+      if (!isWalkable(map, x, y)) continue;
+      if (this.wildAt(room, x, y)) continue;
+      if ([...room.sessions.values()].some((other) => other !== undefined && other.profile && other.profile.id !== profile.id && other.profile.x === x && other.profile.y === y)) continue;
+      landing = { x, y };
+    }
+    return landing;
   }
 
   private findDownedAlly(room: Room, casterProfile: PlayerProfile): Session | null {
@@ -4826,7 +4989,7 @@ export class GameServer {
         let best = aggroRadius + 1;
         for (const session of room.sessions.values()) {
           const p = session.profile;
-          if (!p) continue;
+          if (!p || p.downed || this.isStealthed(session, now)) continue;
           const dist = manhattan(p, wild);
           if (dist >= 1 && dist <= aggroRadius && dist < best) {
             best = dist;
@@ -4859,7 +5022,7 @@ export class GameServer {
 
     const target = wild.targetId ? this.activeByPlayerId.get(wild.targetId) ?? null : null;
     const p = target?.profile ?? null;
-    if (!target || !p || target.roomKey !== room.key) {
+    if (!target || !p || target.roomKey !== room.key || this.isStealthed(target, now)) {
       this.calmWild(room, wild, now);
       return;
     }
@@ -5037,6 +5200,17 @@ export class GameServer {
   ): void {
     const profile = session.profile!;
     if (profile.admin && profile.adminGodMode) return;
+    // Coloso: el Guerrero absorbe el daño destinado a un aliado cercano y lo recibe reducido.
+    if (rawDamage > 0) {
+      const guardian = this.findColossusGuardian(room, session, now);
+      if (guardian) {
+        this.damagePlayerSession(guardian, room, rawDamage, now, attacker);
+        return;
+      }
+      if (this.activeEffectMax(session, 'colossus', now) > 0) {
+        rawDamage = Math.max(1, Math.round(rawDamage * 0.3));
+      }
+    }
     const totals = passiveTotals(profile);
     // Evasión: pasiva + efecto temporal `evasion`. Un golpe esquivado no hace daño ni consume escudo.
     if (rawDamage > 0) {
@@ -5160,7 +5334,7 @@ export class GameServer {
       if ((wild.tauntUntil ?? 0) > now) {
         const session = room.sessions.get(wild.tauntedBy);
         const profile = session?.profile;
-        if (session && profile && !profile.downed) return session;
+        if (session && profile && !profile.downed && !this.isStealthed(session, now)) return session;
       }
       wild.tauntedBy = null;
       wild.tauntUntil = 0;
@@ -5172,6 +5346,7 @@ export class GameServer {
         const session = room.sessions.get(playerId);
         const profile = session?.profile;
         if (!session || !profile || profile.downed) continue;
+        if (this.isStealthed(session, now)) continue;
         if (threat > bestThreat) {
           best = session;
           bestThreat = threat;
@@ -5229,6 +5404,7 @@ export class GameServer {
       for (const session of [...room.sessions.values()]) {
         const profile = session.profile;
         if (!profile || profile.downed) continue;
+        if (this.isStealthed(session, now)) continue;
         this.broadcast(room, { type: 'wild:attacked', spawnId: wild.id, targetId: profile.id });
         this.damagePlayerSession(session, room, pulse, now);
       }
@@ -5267,6 +5443,7 @@ export class GameServer {
       for (const session of room.sessions.values()) {
         const profile = session.profile;
         if (!profile || profile.downed) continue;
+        if (this.isStealthed(session, now)) continue;
         const dist = manhattan(profile, wild);
         if (dist < bestDist) {
           bestDist = dist;
@@ -5339,6 +5516,265 @@ export class GameServer {
     }
   }
 
+
+  /* ------------------------------ Pruebas de capacidad ------------------------------ */
+
+  private isStealthed(session: Session, now: number): boolean {
+    return this.activeEffectMax(session, 'stealth', now) > 0;
+  }
+
+  private breakStealth(session: Session, now: number): void {
+    if (!session.effects.some((e) => e.kind === 'stealth' && e.expiresAt > now)) return;
+    session.effects = session.effects.filter((e) => e.kind !== 'stealth');
+    this.sendEffects(session, now);
+    if (session.profile) this.pushPartyForPlayer(session.profile.id);
+  }
+
+  private findColossusGuardian(room: Room, target: Session, now: number): Session | null {
+    const targetProfile = target.profile;
+    if (!targetProfile) return null;
+    let best: Session | null = null;
+    let bestDist = Infinity;
+    for (const other of room.sessions.values()) {
+      if (other === target) continue;
+      const profile = other.profile;
+      if (!profile || profile.downed) continue;
+      if (this.activeEffectMax(other, 'colossus', now) <= 0) continue;
+      const dist = Math.abs(profile.x - targetProfile.x) + Math.abs(profile.y - targetProfile.y);
+      if (dist > 4) continue;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = other;
+      }
+    }
+    return best;
+  }
+
+  private setupDungeonChallenge(run: DungeonRun, map: GameMapDef, floor: number, now: number): void {
+    const kind = run.challengeKind;
+    if (kind === 'asedio' || kind === 'exploracion') return;
+    const blocked = new Set<string>([
+      `${run.portal.x},${run.portal.y}`,
+      `${map.spawn.x},${map.spawn.y}`,
+      `${run.def.altar.x},${run.def.altar.y}`,
+    ]);
+    for (const rune of run.portalRunes) blocked.add(`${rune.x},${rune.y}`);
+    const sanctum = Object.values(ARENA_META).find((meta) => meta.mapId === map.id)?.sanctum;
+    const seals: DungeonRun['seals'] = [];
+    const addSeal = (capability: DungeonCapability, pos: TilePos | null): void => {
+      if (!pos) return;
+      if (seals.some((entry) => entry.x === pos.x && entry.y === pos.y)) return;
+      blocked.add(`${pos.x},${pos.y}`);
+      seals.push({ id: `sello-${capability}-${seals.length + 1}`, x: pos.x, y: pos.y, capability, done: false });
+    };
+    if (kind === 'salas') {
+      addSeal('traslacion', sanctum ?? this.pickChallengeSealTile(map, blocked, 4));
+      for (const capability of ['fuerza', 'sigilo', 'precision'] as const) {
+        addSeal(capability, this.pickChallengeSealTile(map, blocked, 4));
+      }
+    } else if (kind === 'traslacion') {
+      addSeal('traslacion', sanctum ?? this.pickChallengeSealTile(map, blocked, 5));
+    } else if (kind === 'precision') {
+      addSeal('precision', this.pickChallengeSealTile(map, blocked, 4));
+      addSeal('precision', this.pickChallengeSealTile(map, blocked, 5));
+    } else {
+      const capability = challengeCapability(kind);
+      if (capability) addSeal(capability, this.pickChallengeSealTile(map, blocked, 3));
+    }
+    run.seals = seals;
+    run.challengeDone = seals.length === 0;
+    run.nextPulseAt = kind === 'sigilo' || kind === 'fuerza' ? now + 5000 : Infinity;
+    void floor;
+  }
+
+  private pickChallengeSealTile(map: GameMapDef, blocked: Set<string>, minDist: number): TilePos | null {
+    const start = map.spawn;
+    const seen = new Set<string>([`${start.x},${start.y}`]);
+    const queue: TilePos[] = [{ x: start.x, y: start.y }];
+    const candidates: TilePos[] = [];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const dist = Math.abs(cur.x - start.x) + Math.abs(cur.y - start.y);
+      if (dist >= minDist && !blocked.has(`${cur.x},${cur.y}`) && isWalkable(map, cur.x, cur.y)) {
+        candidates.push(cur);
+      }
+      for (const [dx, dy] of [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ] as const) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const key = `${nx},${ny}`;
+        if (seen.has(key) || !isWalkable(map, nx, ny) || exitAt(map, nx, ny)) continue;
+        seen.add(key);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort(
+      (a, b) =>
+        Math.abs(b.x - start.x) + Math.abs(b.y - start.y) - (Math.abs(a.x - start.x) + Math.abs(a.y - start.y)),
+    );
+    const pool = candidates.slice(0, Math.max(1, Math.ceil(candidates.length * 0.45)));
+    return pool[Math.floor(this.options.rng() * pool.length) % pool.length] ?? null;
+  }
+
+  private salasSpawnSpots(map: GameMapDef, seal: DungeonRun['seals'][number]): TilePos[] {
+    const spots: TilePos[] = [];
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        if (x === seal.x && y === seal.y) continue;
+        if (!isWalkable(map, x, y) || exitAt(map, x, y)) continue;
+        const dist = Math.abs(x - seal.x) + Math.abs(y - seal.y);
+        if (dist >= 1 && dist <= 3) spots.push({ x, y });
+      }
+    }
+    spots.sort((a, b) => {
+      const da = Math.abs(a.x - seal.x) + Math.abs(a.y - seal.y);
+      const db = Math.abs(b.x - seal.x) + Math.abs(b.y - seal.y);
+      return da - db || a.y - b.y || a.x - b.x;
+    });
+    return spots;
+  }
+
+  private checkDungeonSealsAt(session: Session, room: Room, now: number, viaTeleport: boolean): void {
+    if (!room.key.startsWith('dungeon:')) return;
+    const run = this.dungeonRuns.get(room.key);
+    const profile = session.profile;
+    if (!run || run.phase !== 'active' || !profile) return;
+    if (run.challengeKind === 'asedio' || run.challengeKind === 'exploracion') return;
+    const seal = run.seals.find((entry) => !entry.done && entry.x === profile.x && entry.y === profile.y);
+    if (!seal) return;
+    const capability = seal.capability;
+    let ok = false;
+    if (capability === 'sigilo') ok = this.isStealthed(session, now);
+    else if (capability === 'fuerza') ok = this.activeEffectMax(session, 'colossus', now) > 0;
+    else if (capability === 'traslacion') ok = viaTeleport && capabilityForRole(profile.role) === 'traslacion';
+    if (!ok) {
+      if (capability === 'sigilo') {
+        this.sendNotice(session, 'Necesitas Sigilo activo para activar este sello.', 'warn');
+      } else if (capability === 'fuerza') {
+        this.sendNotice(session, 'Necesitas Coloso activo para activar este sello.', 'warn');
+      } else if (capability === 'traslacion') {
+        this.sendNotice(session, 'Solo Traslación puede activar este sello desde la cámara.', 'warn');
+      }
+      return;
+    }
+    this.activateDungeonSeal(run, room, seal, profile, now);
+  }
+
+  private activateDungeonSeal(
+    run: DungeonRun,
+    room: Room,
+    seal: DungeonRun['seals'][number],
+    profile: PlayerProfile,
+    now: number,
+  ): void {
+    if (seal.done) return;
+    seal.done = true;
+    this.broadcast(room, {
+      type: 'notice',
+      message: `${profile.name} activó el sello de ${CAPABILITY_INFO[seal.capability].label}.`,
+      tone: 'info',
+    });
+    if (run.seals.every((entry) => entry.done)) {
+      run.challengeDone = true;
+      run.nextPulseAt = Infinity;
+      run.discoveries += 1;
+      this.broadcast(room, {
+        type: 'notice',
+        message: `¡${CHALLENGE_INFO[run.challengeKind].title} completada! El portal se ha desbloqueado.`,
+        tone: 'good',
+      });
+      if (run.challengeKind !== 'asedio' && !run.portalOpen && room.wilds.size === 0) {
+        this.openDungeonPortal(run, room);
+      }
+    }
+    this.sendDungeonState(room, run);
+    void now;
+  }
+
+  private findPrecisionSeal(
+    run: DungeonRun | null,
+    profile: { x: number; y: number },
+    dir: Direction,
+    range: number,
+  ): DungeonRun['seals'][number] | null {
+    if (!run) return null;
+    const delta = deltaFor(dir);
+    for (let step = 1; step <= range; step++) {
+      const x = profile.x + delta.x * step;
+      const y = profile.y + delta.y * step;
+      const seal = run.seals.find(
+        (entry) => !entry.done && entry.capability === 'precision' && entry.x === x && entry.y === y,
+      );
+      if (seal) return seal;
+    }
+    return null;
+  }
+
+  private openDungeonPortal(run: DungeonRun, room: Room): void {
+    if (run.portalOpen) return;
+    run.portalOpen = true;
+    run.portalWaitingCount = 0;
+    this.sendDungeonState(room, run);
+    this.broadcast(room, {
+      type: 'notice',
+      message:
+        run.floorIndex >= run.totalFloors
+          ? 'La salida de la mazmorra se ha abierto. Todo el grupo debe pisar una runa del portal a la vez.'
+          : `La puerta al Nivel ${run.floorIndex + 1} se ha abierto. Todo el grupo debe pisar una runa del portal a la vez.`,
+      tone: 'good',
+    });
+  }
+
+  private tickDungeonSpecialFloor(run: DungeonRun, room: Room, now: number, alive: Session[]): void {
+    if (run.challengeKind === 'exploracion') {
+      if (room.wilds.size > 0) return;
+      if (!run.puzzleSolved || !run.rocksSolved || !run.pathSolved) return;
+      this.openDungeonPortal(run, room);
+      return;
+    }
+    if (!run.challengeDone) {
+      if ((run.challengeKind === 'sigilo' || run.challengeKind === 'fuerza') && now >= run.nextPulseAt) {
+        run.nextPulseAt = now + 5000;
+        if (run.challengeKind === 'sigilo') {
+          const seal = run.seals.find((entry) => entry.capability === 'sigilo');
+          if (seal) {
+            this.broadcast(room, {
+              type: 'notice',
+              message: 'El centinela emite un pulso de luz: sólo el sigilo evita su golpe.',
+              tone: 'warn',
+            });
+            for (const session of alive) {
+              const profile = session.profile;
+              if (!profile || profile.downed || this.isStealthed(session, now)) continue;
+              if (Math.abs(profile.x - seal.x) + Math.abs(profile.y - seal.y) > 5) continue;
+              this.damagePlayerSession(session, room, Math.max(50, Math.round(profile.maxHp * 2.5)), now);
+            }
+          }
+        } else {
+          this.broadcast(room, {
+            type: 'notice',
+            message: '¡La estatua golpea el suelo! Coloso debe absorber la embestida.',
+            tone: 'warn',
+          });
+          for (const session of [...alive]) {
+            if (run.phase !== 'active') break;
+            const profile = session.profile;
+            if (!profile || profile.downed) continue;
+            this.damagePlayerSession(session, room, Math.max(50, Math.round(profile.maxHp * 2.5)), now);
+          }
+        }
+        if (run.phase === 'active') this.sendDungeonState(room, run);
+      }
+      return;
+    }
+    if (!run.portalOpen && room.wilds.size === 0) this.openDungeonPortal(run, room);
+  }
+
   private tickDungeon(run: DungeonRun, room: Room, now: number): void {
     if (run.phase !== 'active') return;
 
@@ -5360,6 +5796,11 @@ export class GameServer {
 
     if (run.portalOpen) {
       this.tickDungeonPortal(run, room, alive);
+      return;
+    }
+
+    if (run.challengeKind !== 'asedio') {
+      this.tickDungeonSpecialFloor(run, room, now, alive);
       return;
     }
 
@@ -5553,12 +5994,18 @@ export class GameServer {
       const profile = session.profile;
       if (!profile) continue;
       let spot: TilePos = { x: base.x, y: base.y };
-      for (const [dx, dy] of offsets) {
-        const candidate = { x: base.x + dx, y: base.y + dy };
-        if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
-        if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
-        spot = candidate;
-        break;
+      if (run.challengeKind === 'salas') {
+        const seal = run.seals.find((entry) => entry.capability === capabilityForRole(profile.role));
+        const zones = seal ? this.salasSpawnSpots(arenaMap, seal) : [];
+        spot = zones.find((p) => !placed.some((q) => q.x === p.x && q.y === p.y)) ?? spot;
+      } else {
+        for (const [dx, dy] of offsets) {
+          const candidate = { x: base.x + dx, y: base.y + dy };
+          if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
+          if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
+          spot = candidate;
+          break;
+        }
       }
       placed.push(spot);
       profile.x = spot.x;

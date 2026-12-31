@@ -216,6 +216,7 @@ export class WorldScene extends Phaser.Scene {
   private readonly runeLabelViews = new Map<string, Phaser.GameObjects.Text>();
   private readonly portalViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly eventViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly sealViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly rockViews = new Map<string, Phaser.GameObjects.Graphics>();
   private readonly plateViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly pathViews = new Map<string, Phaser.GameObjects.Graphics>();
@@ -356,6 +357,13 @@ export class WorldScene extends Phaser.Scene {
 
   override update(): void {
     if (!this.local || !this.mapId) return;
+    const effectKinds = this.bridge.getLocalEffectKinds();
+    if (this.local) {
+      const colossus = effectKinds.includes('colossus');
+      const stealthed = effectKinds.includes('stealth');
+      this.local.container.setScale(colossus ? 1.55 : 1);
+      this.local.container.setAlpha(stealthed ? 0.4 : 1);
+    }
     const locked = this.bridge.isWorldLocked();
 
     if (locked) {
@@ -1524,6 +1532,7 @@ export class WorldScene extends Phaser.Scene {
       for (const label of this.runeLabelViews.values()) label.destroy();
       for (const image of this.portalViews.values()) image.destroy();
       for (const image of this.eventViews.values()) image.destroy();
+      for (const image of this.sealViews.values()) image.destroy();
       for (const graphics of this.rockViews.values()) graphics.destroy();
       for (const image of this.plateViews.values()) image.destroy();
       for (const graphics of this.pathViews.values()) graphics.destroy();
@@ -1531,6 +1540,7 @@ export class WorldScene extends Phaser.Scene {
       this.runeLabelViews.clear();
       this.portalViews.clear();
       this.eventViews.clear();
+      this.sealViews.clear();
       this.rockViews.clear();
       this.plateViews.clear();
       this.pathViews.clear();
@@ -1577,6 +1587,43 @@ export class WorldScene extends Phaser.Scene {
       if (active.has(id)) continue;
       label.destroy();
       this.runeLabelViews.delete(id);
+    }
+
+    const activeSeals = new Set<string>();
+    const sealColors: Record<string, number> = {
+      fuerza: 0xff9d4d,
+      sigilo: 0xc6a7ff,
+      traslacion: 0x5bd7ff,
+      precision: 0x9be27a,
+    };
+    for (const seal of state.challenge?.seals ?? []) {
+      if (seal.done) continue;
+      activeSeals.add(seal.id);
+      let image = this.sealViews.get(seal.id);
+      if (!image) {
+        const pos = this.tilePosition(seal.x, seal.y);
+        image = this.add
+          .image(pos.x, pos.y - 8, 'fx_star')
+          .setTint(sealColors[seal.capability] ?? 0xffffff)
+          .setScale(1.35)
+          .setDepth(7)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: image,
+          y: pos.y - 13,
+          alpha: 0.65,
+          yoyo: true,
+          repeat: -1,
+          duration: 760,
+          ease: 'Sine.easeInOut',
+        });
+        this.sealViews.set(seal.id, image);
+      }
+    }
+    for (const [id, image] of [...this.sealViews.entries()]) {
+      if (activeSeals.has(id)) continue;
+      image.destroy();
+      this.sealViews.delete(id);
     }
 
     const activePortal = new Set<string>();

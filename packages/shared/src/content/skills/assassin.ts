@@ -93,4 +93,21 @@ export const ASSASSIN_SKILLS = [
     description: 'Instinto afilado: +12 / 20 / 30 % de velocidad de ataque.',
     effects: [{ kind: 'attack_speed', values: [0.12, 0.2, 0.3] }],
   }),
+  activeSkill({
+    id: 'sigilo',
+    classId: 'assassin',
+    name: 'Sigilo',
+    short: 'SI',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'self',
+    cooldownByRank: [16_000, 14_000, 12_000],
+    manaCost: 8,
+    color: '#c6a7ff',
+    description: 'Te fundes en las sombras y te vuelves invisible para los monstruos durante 6 / 8 / 10 s: no te detectan ni te eligen como objetivo. Atacar rompe el sigilo. Esencial en las pruebas de sigilo.',
+    effects: [{ kind: 'stealth', values: [6000, 8000, 10_000] }],
+  }),
+
 ];

@@ -98,4 +98,21 @@ export const CLERIC_SKILLS = [
     description: 'Mente serena: −10 / 18 / 25 % de enfriamiento de tus habilidades.',
     effects: [{ kind: 'cooldown_reduction', values: [0.1, 0.18, 0.25] }],
   }),
+  activeSkill({
+    id: 'traslacion-luz',
+    classId: 'cleric',
+    name: 'Traslación',
+    short: 'TL',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'direction',
+    cooldownByRank: [12_000, 10_000, 8000],
+    manaCost: 10,
+    color: '#ffe08a',
+    description: 'Te teletransportas en la dirección a la que miras hasta 3 / 4 / 5 casillas, ignorando muros, bloques y abismos, y aterrizas en la casilla transitable más lejana. Esencial en las pruebas de traslación.',
+    effects: [{ kind: 'teleport', values: [3, 4, 5] }],
+  }),
+
 ];

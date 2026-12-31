@@ -22,6 +22,7 @@ import { VILLA_RAIZ_MAP } from './villa-raiz';
 import type { BerryNodeDef, ExitDef, GameMapDef, NpcDef } from './types';
 
 export type { BerryNodeDef, EncounterEntry, ExitDef, GameMapDef, NpcDef, NpcKind } from './types';
+export { ARENA_META } from './arenas';
 
 interface DungeonEntranceDef {
   name: string;

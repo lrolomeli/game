@@ -396,6 +396,18 @@ export function skillEffectsText(def: SkillDef, rank: number, role?: RoleId | nu
       case 'summon_power':
         parts.push(`+${pct(value)} poder de invocación`);
         break;
+      case 'stealth':
+        parts.push(`Invisible para los monstruos ${secs(value)}`);
+        break;
+      case 'colossus':
+        parts.push(`Coloso: absorbe el daño del grupo ${secs(value)}`);
+        break;
+      case 'teleport':
+        parts.push(`Teletransporte hasta ${value} casillas en línea recta`);
+        break;
+      case 'precision':
+        parts.push(`Dispara a sellos lejanos hasta ${value} casillas`);
+        break;
       case 'freeze':
         parts.push(`Detiene ${secs(effect.durationMs)} en radio ${value}`);
         break;

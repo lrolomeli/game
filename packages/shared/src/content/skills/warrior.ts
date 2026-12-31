@@ -92,4 +92,21 @@ export const WARRIOR_SKILLS = [
     description: 'Tu piel y armadura aguantan más: reduces el daño recibido un 8 / 14 / 20 %.',
     effects: [{ kind: 'damage_reduction', values: [0.08, 0.14, 0.2] }],
   }),
+  activeSkill({
+    id: 'coloso',
+    classId: 'warrior',
+    name: 'Coloso',
+    short: 'CO',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'self',
+    cooldownByRank: [18_000, 16_000, 14_000],
+    manaCost: 10,
+    color: '#f4d35e',
+    description: 'Te vuelves gigante y proteges al grupo: durante 5 / 7 / 9 s absorbes el daño que iban a recibir tus aliados a 4 casillas y lo recibes muy reducido. Esencial en las pruebas de fuerza.',
+    effects: [{ kind: 'colossus', values: [5000, 7000, 9000] }],
+  }),
+
 ];

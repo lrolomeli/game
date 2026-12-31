@@ -93,4 +93,21 @@ export const GUNSLINGER_SKILLS = [
     description: 'Sabes vendarte en pleno combate: +15 / 25 / 35 % de curación recibida.',
     effects: [{ kind: 'healing_received', values: [0.15, 0.25, 0.35] }],
   }),
+  activeSkill({
+    id: 'disparo-sellado',
+    classId: 'gunslinger',
+    name: 'Disparo sellado',
+    short: 'DS',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'direction',
+    cooldownByRank: [10_000, 9000, 8000],
+    manaCost: 6,
+    color: '#ffd166',
+    description: 'Disparas a un sello lejano en la dirección a la que miras (hasta 6 / 8 / 10 casillas), ignorando obstáculos. Activa los sellos de las pruebas de puntería.',
+    effects: [{ kind: 'precision', values: [6, 8, 10] }],
+  }),
+
 ];

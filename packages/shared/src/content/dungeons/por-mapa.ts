@@ -1,6 +1,6 @@
 import type { DungeonDef } from './types';
 import { DUNGEON_FEATURES } from './features';
-import type { SpeciesId } from '../../types';
+import type { DungeonChallengeKind, SpeciesId } from '../../types';
 import { ARENA_META } from '../maps/arenas';
 
 interface ZoneDungeonTemplate {
@@ -19,6 +19,10 @@ interface ZoneDungeonTemplate {
   requiredParty?: number;
   /** Nivel final con dos jefes diferentes a la vez. */
   duo?: boolean;
+  /** Pruebas de los 3 niveles (por defecto: asedio en todos). */
+  challenges: [DungeonChallengeKind, DungeonChallengeKind, DungeonChallengeKind];
+  /** Tamaño máximo de party (6 sólo en la mazmorra más difícil). */
+  maxParty?: number;
   /** Jefe que invoca refuerzos periódicamente. */
   summoner?: boolean;
 }
@@ -26,6 +30,7 @@ interface ZoneDungeonTemplate {
 const TEMPLATES: ZoneDungeonTemplate[] = [
   {
     id: 'foso-de-la-ruta',
+    challenges: ['exploracion', 'asedio', 'asedio'],
     name: 'Foso de la Ruta',
     requiredLevel: 2,
     enemyLevel: 4,
@@ -38,6 +43,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'santuario-del-claro',
+    challenges: ['exploracion', 'sigilo', 'asedio'],
     name: 'Santuario del Claro',
     requiredLevel: 3,
     enemyLevel: 3,
@@ -50,6 +56,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'guarida-de-musgo',
+    challenges: ['asedio', 'fuerza', 'asedio'],
+    requiredParty: 2,
     name: 'Guarida de Musgo',
     requiredLevel: 5,
     enemyLevel: 8,
@@ -61,6 +69,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'sima-del-lago',
+    challenges: ['exploracion', 'traslacion', 'asedio'],
     name: 'Sima del Lago',
     requiredLevel: 8,
     enemyLevel: 12,
@@ -73,6 +82,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'madriguera-de-musgo',
+    challenges: ['sigilo', 'asedio', 'exploracion'],
     name: 'Madriguera de Musgo',
     requiredLevel: 5,
     enemyLevel: 10,
@@ -85,6 +95,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'prision-de-cristal',
+    challenges: ['exploracion', 'traslacion', 'precision'],
+    requiredParty: 2,
     name: 'Prisión de Cristal',
     requiredLevel: 10,
     enemyLevel: 18,
@@ -96,6 +108,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'foso-del-abismo',
+    challenges: ['fuerza', 'sigilo', 'asedio'],
+    requiredParty: 2,
     name: 'Foso del Abismo',
     requiredLevel: 16,
     enemyLevel: 30,
@@ -107,6 +121,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'corazon-devorador',
+    challenges: ['precision', 'fuerza', 'asedio'],
+    requiredParty: 2,
     name: 'Corazón Devorador',
     requiredLevel: 25,
     enemyLevel: 55,
@@ -118,6 +134,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'galeria-maldita',
+    challenges: ['sigilo', 'precision', 'asedio'],
+    requiredParty: 3,
     name: 'Galería Maldita',
     requiredLevel: 35,
     enemyLevel: 95,
@@ -129,6 +147,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'trono-prohibido',
+    challenges: ['traslacion', 'fuerza', 'asedio'],
+    requiredParty: 3,
     name: 'Trono Prohibido',
     requiredLevel: 55,
     enemyLevel: 135,
@@ -140,6 +160,8 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'foso-antiguo',
+    challenges: ['salas', 'asedio', 'asedio'],
+    requiredParty: 4,
     name: 'Foso Antiguo',
     requiredLevel: 85,
     enemyLevel: 185,
@@ -151,6 +173,9 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
   },
   {
     id: 'santuario-abisal',
+    challenges: ['salas', 'asedio', 'asedio'],
+    requiredParty: 6,
+    maxParty: 6,
     name: 'Santuario Abisal',
     requiredLevel: 130,
     enemyLevel: 235,
@@ -204,7 +229,8 @@ function buildZoneDungeon(t: ZoneDungeonTemplate, index: number): DungeonDef {
   const essences = Math.max(2, Math.floor(base / 8));
   const animabolas = Math.max(3, Math.floor(base / 20));
   const arena = ARENA_META[t.id];
-  const minParty = t.solo ? 1 : Math.min(5, Math.max(4, t.requiredParty ?? (index >= 8 ? 5 : 4)));
+  const maxParty = t.maxParty ?? 5;
+  const minParty = t.solo ? 1 : Math.min(maxParty, Math.max(1, t.requiredParty ?? 2));
   const duo = t.duo ?? index % 3 === 1;
   const summoner = t.summoner ?? index % 2 === 1;
   const hpMultiplier = 14 + Math.min(16, Math.floor(base / 12));
@@ -248,19 +274,20 @@ function buildZoneDungeon(t: ZoneDungeonTemplate, index: number): DungeonDef {
   return {
     id: t.id,
     name: t.name,
-    description: `Mazmorra de ${t.name}: tres niveles con oleadas de criaturas de nivel ${base}, sellos de runas, laberintos y acertijos, guardianes intermedios y ${duo ? 'dos jefes finales distintos' : 'un jefe final propio'}: ${t.bossName}${duo ? ` y su Eco` : ''}. ${t.solo ? 'Se puede explorar en solitario o en party.' : `Requiere una party de al menos ${minParty} héroes para activar los paneles cooperativos.`}`,
+    description: `Mazmorra de ${t.name}: tres niveles de criaturas de nivel ${base} con pruebas propias (${t.challenges.join(', ')}), sellos, laberintos y acertijos, guardianes intermedios y ${duo ? 'dos jefes finales distintos' : 'un jefe final propio'}: ${t.bossName}${duo ? ` y su Eco` : ''}. Algunas pruebas exigen clases concretas (fuerza, sigilo, traslación o precisión). ${t.solo ? 'Se puede explorar en solitario o en party.' : `Requiere una party de al menos ${minParty} héroes.`}`,
     arenaMapId: arena.mapId,
     requiredLevel: t.requiredLevel,
     enemyLevel: base,
     minParty,
-    maxParty: 5,
-    recommendedParty: t.solo ? 3 : minParty,
+    maxParty,
+    recommendedParty: t.solo ? Math.min(maxParty, 3) : Math.min(maxParty, Math.max(minParty, t.requiredParty ?? minParty)),
     spawnPoints: arena.spawnPoints,
     altar: { ...arena.altar, maxHp: 500 + Math.round(base * 25) },
     waves,
     boss: primaryBoss,
     ...(secondBoss ? { bosses: [primaryBoss, secondBoss] } : {}),
     features: DUNGEON_FEATURES[t.id]!,
+    challenges: t.challenges,
     startDelayMs: 4500,
     waveDelayMs: 3200,
     timeLimitMs: 1_800_000,

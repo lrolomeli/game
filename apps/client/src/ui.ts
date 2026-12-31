@@ -4,6 +4,11 @@ import {
   DUNGEONS,
   getDungeon,
   dungeonScaling,
+  CAPABILITY_INFO,
+  CHALLENGE_INFO,
+  dungeonChallenges,
+  dungeonRequiredCapabilities,
+  missingDungeonCapabilities,
   ROLES,
   ROLE_IDS,
   ROLE_SKILLS,
@@ -2492,6 +2497,8 @@ export class GameUI {
         thorns: '✺',
         lifesteal: '♥',
         healing_received: '✚',
+        stealth: '◌',
+        colossus: '♦',
       };
       const icon = iconByKind[effect.kind] ?? '◈';
       const seconds = Math.ceil(effect.remainingMs / 1000);
@@ -2505,6 +2512,7 @@ export class GameUI {
         detail = `+${effect.value}/s · ${seconds} s`;
       } else if (effect.kind === 'xp_bonus') detail = `+${pct} · ${seconds} s`;
       else if (effect.kind === 'damage_reduction') detail = `-${pct} · ${seconds} s`;
+      else if (effect.kind === 'stealth' || effect.kind === 'colossus') detail = `${seconds} s`;
       else detail = `+${pct} · ${seconds} s`;
       chips.push(
         `<span class="effect-chip kind-${effect.kind}"><b>${icon}</b> ${escapeHtml(name)} <em>${detail}</em></span>`,
@@ -3043,9 +3051,22 @@ export class GameUI {
         ? activeEvents.map((event) => `<strong>${escapeHtml(event.title)}</strong>: ${escapeHtml(event.description)}`).join(' · ')
         : 'Todos los eventos de este nivel completados';
     summary.classList.remove('hidden');
+    const challenge = dungeon.challenge;
+    const challengeSeals = challenge?.seals ?? [];
+    const sealsDone = challengeSeals.filter((seal) => seal.done).length;
+    const challengeLine = challenge
+      ? `<div class="dungeon-line"><strong>${escapeHtml(challenge.title)}</strong>${challenge.done ? ' · <strong>completada</strong>' : ''}: ${escapeHtml(challenge.hint)}${
+          challengeSeals.length > 0 ? ` · sellos <strong>${sealsDone}/${challengeSeals.length}</strong>` : ''
+        }${challenge.pulseInMs !== null ? ` · próximo pulso en ${(challenge.pulseInMs / 1000).toFixed(0)} s` : ''}</div>`
+      : '';
+    const waveLine =
+      challenge && challenge.kind !== 'asedio'
+        ? `Nivel <strong>${dungeon.floor}/${dungeon.totalFloors}</strong> · enemigos <strong>${dungeon.enemiesLeft}</strong>${portal} · tiempo <strong>${Math.max(0, Math.floor((dungeon.timeLeftMs ?? 0) / 60000))}:${String(Math.floor(((dungeon.timeLeftMs ?? 0) % 60000) / 1000)).padStart(2, '0')}</strong>`
+        : `Nivel <strong>${dungeon.floor}/${dungeon.totalFloors}</strong> · Oleada <strong>${dungeon.wave}/${dungeon.totalWaves}</strong>${dungeon.nextWaveInMs !== null ? ` · próxima en ${(dungeon.nextWaveInMs / 1000).toFixed(0)} s` : ''} · enemigos <strong>${dungeon.enemiesLeft}</strong> · runas <strong>${dungeon.puzzle.collected}/${dungeon.puzzle.total}</strong>${rocksText}${pathText}${portal} · tiempo <strong>${Math.max(0, Math.floor((dungeon.timeLeftMs ?? 0) / 60000))}:${String(Math.floor(((dungeon.timeLeftMs ?? 0) % 60000) / 1000)).padStart(2, '0')}</strong>`;
     summary.innerHTML = `
       <div class="dungeon-info"><strong>${escapeHtml(dungeon.name)}</strong> · <span>${escapeHtml(dungeon.floorName)}</span>${boss}</div>
-      <div class="dungeon-line">Nivel <strong>${dungeon.floor}/${dungeon.totalFloors}</strong> · Oleada <strong>${dungeon.wave}/${dungeon.totalWaves}</strong>${dungeon.nextWaveInMs !== null ? ` · próxima en ${(dungeon.nextWaveInMs / 1000).toFixed(0)} s` : ''} · enemigos <strong>${dungeon.enemiesLeft}</strong> · runas <strong>${dungeon.puzzle.collected}/${dungeon.puzzle.total}</strong>${rocksText}${pathText}${portal} · tiempo <strong>${Math.max(0, Math.floor((dungeon.timeLeftMs ?? 0) / 60000))}:${String(Math.floor(((dungeon.timeLeftMs ?? 0) % 60000) / 1000)).padStart(2, '0')}</strong></div>
+      <div class="dungeon-line">${waveLine}</div>
+      ${challengeLine}
       <div class="dungeon-line"><strong>${escapeHtml(dungeon.puzzle.title)}</strong>: ${escapeHtml(dungeon.puzzle.hint)}</div>
       <div class="dungeon-line"><em>${escapeHtml(dungeon.story)}</em></div>
       <div class="dungeon-line"><strong>Eventos (${doneEvents}/${dungeon.events.length}):</strong> ${eventLine}</div>
@@ -3214,9 +3235,14 @@ export class GameUI {
     const onlineMembers = party ? party.members.filter((m) => m.online) : [];
     const soloAllowed = def.minParty <= 1;
     const memberLevels = party ? onlineMembers.map((m) => m.level) : [profile.level];
+    const memberRoles = party ? onlineMembers.map((m) => m.role) : [profile.role];
+    const missingCaps = missingDungeonCapabilities(def, memberRoles);
+    const requiredCaps = dungeonRequiredCapabilities(def);
     const lowMember = memberLevels.some((level) => level < def.requiredLevel);
     const partyReady = soloAllowed ? (party ? onlineMembers.length >= 1 : true) : Boolean(party) && onlineMembers.length >= def.minParty;
-    const canStart = !inDungeon && (isAdmin || (partyReady && profile.level >= def.requiredLevel && !lowMember));
+    const canStart =
+      !inDungeon &&
+      (isAdmin || (partyReady && profile.level >= def.requiredLevel && !lowMember && missingCaps.length === 0));
     const blockedReason = inDungeon
       ? 'Ya estás en la incursión'
       : isAdmin
@@ -3227,7 +3253,9 @@ export class GameUI {
             ? `Necesitas una party de ${def.minParty} o más`
             : lowMember
               ? `Todo el grupo necesita nivel ${def.requiredLevel}`
-              : 'No se puede entrar ahora';
+              : missingCaps.length > 0
+                ? `Faltan clases: ${missingCaps.map((cap) => CAPABILITY_INFO[cap].rolesLabel).join(' / ')}`
+                : 'No se puede entrar ahora';
     card.innerHTML = `
       <div class="modal-head">
         <div>
@@ -3243,6 +3271,16 @@ export class GameUI {
         <span class="lv">Dificultad estimada: <strong>${scaling.label}</strong></span>
         <span class="lv">Enemigos: <strong>Nv. ${scaling.enemyLevel}</strong> · vida ×${scaling.enemyHpMultiplier.toFixed(2).replace('.', ',')} · daño ×${scaling.enemyDamageMultiplier.toFixed(2).replace('.', ',')}</span>
         <span class="lv">Oleadas: <strong>${def.waves.length}</strong> · Jefe final: <strong>${escapeHtml(def.boss.name)} Nv. ${def.boss.level}</strong></span>
+        <span class="lv">Pruebas por nivel: ${dungeonChallenges(def)
+          .map((kind, index) => `${index + 1}) ${escapeHtml(CHALLENGE_INFO[kind].title)}`)
+          .join(' · ')}</span>
+        ${
+          requiredCaps.length > 0
+            ? `<span class="lv">Clases obligatorias: ${requiredCaps
+                .map((cap) => `<strong>${escapeHtml(CAPABILITY_INFO[cap].label)}</strong> (${escapeHtml(CAPABILITY_INFO[cap].rolesLabel)})`)
+                .join(' · ')}${missingCaps.length > 0 ? ` · <span class="status-badge">Falta: ${missingCaps.map((cap) => escapeHtml(CAPABILITY_INFO[cap].rolesLabel)).join(', ')}</span>` : ''}</span>`
+            : '<span class="lv">Clases obligatorias: <strong>ninguna</strong> (cualquier composición)</span>'
+        }
       </div>
       <div class="party-list">${memberList}</div>
       <div class="shop-actions">
@@ -3250,7 +3288,7 @@ export class GameUI {
           ${canStart ? (isAdmin && !party ? 'Entrar solo (admin)' : 'Entrar en la Defensa') : blockedReason}
         </button>
       </div>
-      <p class="reg-note">Al entrar, todo el grupo se teletransporta a la arena con la vida al máximo. Si caes, pierdes un 10 % de la XP del nivel actual y esperas a que el Clérigo te resucite o al final de la incursión.</p>`;
+      <p class="reg-note">Al entrar, todo el grupo se teletransporta a la arena con la vida al máximo. Cada nivel tiene su propia prueba (oleadas, exploración o una prueba de clase con sello). Si caes, pierdes un 10 % de la XP del nivel actual y esperas a que el Clérigo te resucite o al final de la incursión.</p>`;
   }
 
   private renderResultModal(): void {

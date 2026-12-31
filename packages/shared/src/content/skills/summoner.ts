@@ -96,4 +96,21 @@ export const SUMMONER_SKILLS = [
     description: 'Tu vínculo con la manada te sana: +5 / 8 / 12 % de robo de vida al infligir daño (también con tus invocaciones).',
     effects: [{ kind: 'lifesteal', values: [0.05, 0.08, 0.12] }],
   }),
+  activeSkill({
+    id: 'traslacion-espiritu',
+    classId: 'summoner',
+    name: 'Traslación',
+    short: 'TE',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'direction',
+    cooldownByRank: [12_000, 10_000, 8000],
+    manaCost: 10,
+    color: '#a8e6ff',
+    description: 'Te teletransportas en la dirección a la que miras hasta 3 / 4 / 5 casillas, ignorando muros, bloques y abismos, y aterrizas en la casilla transitable más lejana. Esencial en las pruebas de traslación.',
+    effects: [{ kind: 'teleport', values: [3, 4, 5] }],
+  }),
+
 ];

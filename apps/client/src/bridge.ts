@@ -30,6 +30,8 @@ export interface GameBridge {
   getMoveSpeedMultiplier(): number;
   /** Multiplicador de velocidad de ataque actual (Danza de Sombras, Reflejos…). */
   getAttackSpeedMultiplier(): number;
+  /** Efectos activos del héroe local (para sigilo/coloso y otras pistas visuales). */
+  getLocalEffectKinds(): string[];
   setPrompt(target: InteractTarget | null): void;
   interact(target: InteractTarget): void;
 }

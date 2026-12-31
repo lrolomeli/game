@@ -28,6 +28,8 @@ export interface ArenaMeta {
   altar: TilePos;
   spawnPoints: TilePos[];
   spawn: TilePos & { dir: 'down' | 'left' | 'right' | 'up' };
+  /** Cámara sellada de 3×3 accesible sólo con teletransporte (pruebas de traslación). */
+  sanctum: TilePos;
 }
 
 const CONFIGS: ArenaConfig[] = [
@@ -352,6 +354,24 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       if (nx > 0 && ny > 0 && nx < w - 1 && ny < h - 1 && isBlocked(grid[ny][nx])) grid[ny][nx] = cfg.base;
     }
 
+    // Cámara sellada (3×3 interior rodeada de muro) en una esquina: sólo se entra con Traslación.
+    const cornerSpecs = [
+      { cx: 3, cy: 3, ax: 6, ay: 3 },
+      { cx: w - 4, cy: 3, ax: w - 7, ay: 3 },
+      { cx: 3, cy: h - 4, ax: 6, ay: h - 4 },
+      { cx: w - 4, cy: h - 4, ax: w - 7, ay: h - 4 },
+    ];
+    const corner = cornerSpecs[attempt % cornerSpecs.length]!;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const nx = corner.cx + dx;
+        const ny = corner.cy + dy;
+        if (nx < 1 || ny < 1 || nx >= w - 1 || ny >= h - 1) continue;
+        grid[ny][nx] = Math.abs(dx) <= 1 && Math.abs(dy) <= 1 ? cfg.base : 'T';
+      }
+    }
+    const sanctum: TilePos = { x: corner.cx, y: corner.cy };
+
     // BFS desde las casillas adyacentes al altar.
     const reachable: TilePos[] = [];
     const seen = new Set<string>();
@@ -391,6 +411,7 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       }
     }
 
+    if (!seen.has(`${corner.ax},${corner.ay}`)) continue;
     const candidates = reachable.filter(
       (p) => Math.abs(p.x - cx) + Math.abs(p.y - cy) >= 5,
     );
@@ -457,6 +478,7 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       altar,
       spawnPoints: points,
       spawn: map.spawn,
+      sanctum,
     };
     return { map, meta };
   }
@@ -474,6 +496,14 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
     { x: w - 3, y: h - 3 },
   ];
   const spawn = { x: cx, y: h - 3, dir: 'up' as const };
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const nx = 3 + dx;
+      const ny = 3 + dy;
+      if (nx < 1 || ny < 1 || nx >= w - 1 || ny >= h - 1) continue;
+      grid[ny][nx] = Math.abs(dx) <= 1 && Math.abs(dy) <= 1 ? cfg.base : 'T';
+    }
+  }
   return {
     map: {
       id: cfg.mapId,
@@ -498,7 +528,7 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       spawnIntervalMs: 0,
       wildTtlMs: 0,
     },
-    meta: { mapId: cfg.mapId, altar, spawnPoints, spawn },
+    meta: { mapId: cfg.mapId, altar, spawnPoints, spawn, sanctum: { x: 3, y: 3 } },
   };
 }
 

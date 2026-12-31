@@ -97,4 +97,21 @@ export const ARCHER_SKILLS = [
     description: 'Observas mejor a las criaturas: +5 / 8 / 12 % de probabilidad de captura.',
     effects: [{ kind: 'capture_bonus', values: [0.05, 0.08, 0.12] }],
   }),
+  activeSkill({
+    id: 'tiro-sellado',
+    classId: 'archer',
+    name: 'Tiro sellado',
+    short: 'TS',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'direction',
+    cooldownByRank: [10_000, 9000, 8000],
+    manaCost: 6,
+    color: '#9be27a',
+    description: 'Disparas a un sello lejano en la dirección a la que miras (hasta 6 / 8 / 10 casillas), ignorando obstáculos. Activa los sellos de las pruebas de puntería.',
+    effects: [{ kind: 'precision', values: [6, 8, 10] }],
+  }),
+
 ];

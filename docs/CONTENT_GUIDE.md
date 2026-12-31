@@ -54,7 +54,8 @@ Los roles viven en `packages/shared/src/content/roles.ts` (`ROLES`, `ROLE_IDS`, 
 1. Crea `packages/shared/src/content/dungeons/<id>.ts` con un `DungeonDef` (ver `content/dungeons/types.ts`):
    - `arenaMapId`: mapa `instanceOnly` de la arena; `altar` con `{x, y, maxHp}` sobre una casilla transitable especial (`K` en `plaza-sitiada`).
    - `spawnPoints` para las oleadas (las puertas `G`/`g`), `waves[]` con `{speciesId, count}` por oleada, `boss` opcional `{speciesId, name, level}`.
-   - `requiredLevel`, `minParty` (2), `maxParty` (5), `recommendedParty` (4), `startDelayMs`, `waveDelayMs`, `timeLimitMs`.
+   - `requiredLevel`, `minParty` (1–6), `maxParty` (5, o 6 sólo en `santuario-abisal`), `recommendedParty`, `startDelayMs`, `waveDelayMs`, `timeLimitMs`.
+   - `challenges: [asedio|exploracion|sigilo|fuerza|traslacion|precision|salas, ...]` (uno por nivel). Las pruebas `sigilo/fuerza/traslacion/precision` exigen la capacidad de clase correspondiente al entrar (`ROLE_CAPABILITY` en `systems/dungeon.ts`); `salas` exige las cuatro. `exploracion` no tiene oleadas: se resuelve el sello/rocas/sendero y se abre el portal.
    - `rewards` (`xp`, `money`, `essences`, `animabolas`) y `firstClearBonus` (recompensa extra la primera vez, guardada en `player_dungeon_clears`).
 2. Regístralo en `content/dungeons/index.ts` (`DUNGEONS`, `DUNGEON_BY_ID`, `getDungeon`).
 3. Coloca un NPC `kind: 'dungeon'` en el mapa de entrada y asígnale `dungeonId` (Capitán Dorn en Villa Raíz abre `defensa-villa-raiz`).
@@ -76,7 +77,7 @@ Los roles viven en `packages/shared/src/content/roles.ts` (`ROLES`, `ROLE_IDS`, 
 Todo vive en `packages/shared/src/content/skills/`:
 
 - `universal.ts`: 1 habilidad para cualquier rol, **Paso Veloz**, ranura 0 (tecla `1`).
-- `warrior.ts`, `cleric.ts`, `assassin.ts`, `sorcerer.ts`, `archer.ts`, `gunslinger.ts`, `summoner.ts`: una rama por rol con **6 habilidades**: 4 activas (nivel 1 → ranura 1, nivel 2 → ranura 2, nivel 3 → ranura 3, nivel 5 → ranura 4) y 2 pasivas (nivel 4 y nivel 7 → `hotbarSlot: null`). Cada rol tiene al menos **2 poderes con `target: 'party'`** (slots 2–3).
+- `warrior.ts`, `cleric.ts`, `assassin.ts`, `sorcerer.ts`, `archer.ts`, `gunslinger.ts`, `summoner.ts`: una rama por rol con **8 habilidades**: 4 activas en barra (`hotbarSlot` 1–4), 1 insignia (`hotkey: '6'`), 1 **utilidad de mazmorra** (`utility: true`, `hotkey: '7'`, fuera de la barra) y 2 pasivas. La utilidad aporta la capacidad de clase: Guerrero `coloso` (fuerza), Asesino `sigilo` (sigilo), los tres magos traslación con ids propios `traslacion-*` (traslación) y Arquero/Pistolero `tiro-sellado`/`disparo-sellado` (precisión). Sus valores por rango son duración en ms (sigilo/coloso) o alcance en casillas (traslación/precisión).
 - `helpers.ts`: `activeSkill()` y `passiveSkill()` con valores por defecto (rango máximo 3, etc.).
 - `index.ts`: registros `SKILLS` (43), `SKILL_BY_ID`, `ROLE_SKILLS`, `getSkill`, `skillsForRole`, `skillBelongsToRole`.
 
@@ -120,7 +121,7 @@ Para una **clase/rol nuevo** (arma nueva) hacen falta además: `RoleId`/`WeaponI
 ## Dónde tocar el equilibrio
 
 - Daño de armas, forja y patrones: `content/weapons.ts`, `systems/combat.ts`. El **Arma de aprendiz** (`basic`) es la común a todos los roles hasta superar su prueba; la forja la rechaza (`BASIC_WEAPON`) y las armas de rol se mejoran con las mismas recetas.
-- Daño/XP/niveles: `systems/progression.ts`, `rules.ts`. El bono de XP de party (`partyXpMultiplier`: +10 % por miembro extra, máx. ×1,4) está en `systems/party.ts`.
+- Daño/XP/niveles: `systems/progression.ts`, `rules.ts`. El bono de XP de party (`partyXpMultiplier`: +10 % por miembro extra, máx. ×1,5 con 6) está en `systems/party.ts`.
 - Amenaza y taunt: `addThreat`, `roleThreatMultiplier` (Guerrero ×1,6, Clérigo ×0,7), `TAUNT_MS` y `pickDungeonTarget` en `apps/server/src/game-server.ts`. Las curas generan amenaza ×0,5; el taunt fija objetivo 5 s; sin amenaza los enemigos de mazmorra marchan al altar.
 - Mazmorra: `systems/dungeon.ts` (`dungeonScaling` con ×1,35 HP/×1,25 daño con 2 héroes y «Muy difícil»; ×1,0/×1,0 y «Equilibrada» con 4; `DEATH_XP_PENALTY_FRACTION = 0.1`), oleadas/altar/tiempos en `content/dungeons/defensa-villa-raiz.ts`.
 - Salvajes: IA en `apps/server/src/game-server.ts` (radio de enfado, tiempos de ataque/paso, calma) y `systems/combat.ts` (`nextChaseStep`).

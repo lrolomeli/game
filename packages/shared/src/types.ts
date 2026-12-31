@@ -152,7 +152,9 @@ export type ActiveEffectKind =
   | 'spell_crit'
   | 'thorns'
   | 'lifesteal'
-  | 'healing_received';
+  | 'healing_received'
+  | 'stealth'
+  | 'colossus';
 export type PassiveEffectKind =
   | 'max_hp'
   | 'weapon_damage'
@@ -192,7 +194,14 @@ export type SpecialAttackPattern =
   | 'halo'
   | 'bomb';
 /** Efectos instantáneos (no dejan un buff en el objetivo). */
-export type InstantEffectKind = 'special_attack' | 'explosion' | 'taunt' | 'summon' | 'revive';
+export type InstantEffectKind =
+  | 'special_attack'
+  | 'explosion'
+  | 'taunt'
+  | 'summon'
+  | 'revive'
+  | 'teleport'
+  | 'precision';
 /** Estados que se aplican a los animales salvajes. */
 export type EnemyStatusKind = 'poison' | 'freeze' | 'slow';
 export type SkillEffectKind = ActiveEffectKind | PassiveEffectKind | InstantEffectKind | EnemyStatusKind;
@@ -235,6 +244,8 @@ export interface SkillDef {
   description: string;
   color: string;
   effects: SkillEffectDef[];
+  /** Habilidad de utilidad de mazmorra (tecla 7): fuera de la barra principal. */
+  utility?: boolean;
 }
 
 export interface RoleDef {
@@ -484,6 +495,26 @@ export interface SummonSnapshot {
 export type DungeonOutcome = 'victory' | 'defeat';
 export type DungeonPuzzleMode = 'runas' | 'laberinto' | 'acertijo';
 export type DungeonEventKind = 'bendicion' | 'tesoro' | 'emboscada' | 'eco';
+/** Capacidad de clase que una mazmorra puede exigir (pruebas duras). */
+export type DungeonCapability = 'fuerza' | 'sigilo' | 'traslacion' | 'precision';
+/** Tipo de prueba por nivel: oleadas, exploración o una prueba de capacidad. */
+export type DungeonChallengeKind =
+  | 'asedio'
+  | 'exploracion'
+  | 'sigilo'
+  | 'fuerza'
+  | 'traslacion'
+  | 'precision'
+  | 'salas';
+
+export interface DungeonChallengeSnapshot {
+  kind: DungeonChallengeKind;
+  title: string;
+  hint: string;
+  done: boolean;
+  pulseInMs: number | null;
+  seals: Array<{ id: string; x: number; y: number; capability: DungeonCapability; done: boolean }>;
+}
 
 export interface DungeonEventSnapshot {
   id: string;
@@ -533,6 +564,8 @@ export interface DungeonStateSnapshot {
     solved: boolean;
     tiles: Array<{ id: string; x: number; y: number; sides: number[] }>;
   } | null;
+  /** Prueba de capacidad del nivel (sigilo, traslación, fuerza, precisión o salas). */
+  challenge: DungeonChallengeSnapshot;
   /** Salida al siguiente nivel: requiere que todo el grupo pise sus runas. */
   portal: {
     x: number;

@@ -101,4 +101,21 @@ export const SORCERER_SKILLS = [
     description: 'Tu Barrera Arcana devuelve +20 / 35 / 50 % más daño reflejado.',
     effects: [{ kind: 'thorns_power', values: [0.2, 0.35, 0.5] }],
   }),
+  activeSkill({
+    id: 'traslacion-arcana',
+    classId: 'sorcerer',
+    name: 'Traslación',
+    short: 'TA',
+    unlockLevel: 3,
+    hotbarSlot: null,
+    hotkey: '7',
+    utility: true,
+    target: 'direction',
+    cooldownByRank: [12_000, 10_000, 8000],
+    manaCost: 12,
+    color: '#d7a8ff',
+    description: 'Te teletransportas en la dirección a la que miras hasta 3 / 4 / 5 casillas, ignorando muros, bloques y abismos, y aterrizas en la casilla transitable más lejana. Esencial en las pruebas de traslación.',
+    effects: [{ kind: 'teleport', values: [3, 4, 5] }],
+  }),
+
 ];

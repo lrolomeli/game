@@ -3267,6 +3267,14 @@ kbd {
   background: #ffd9c2;
 }
 
+.effect-chip.kind-stealth {
+  background: #d8cfff;
+}
+
+.effect-chip.kind-colossus {
+  background: #ffd08a;
+}
+
 .effect-chip.kind-crit_chance,
 .effect-chip.kind-crit_damage,
 .effect-chip.kind-lifesteal {

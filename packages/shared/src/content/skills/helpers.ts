@@ -19,6 +19,7 @@ export interface ActiveSkillInput {
   color: string;
   effects: SkillEffectDef[];
   maxRank?: number;
+  utility?: boolean;
 }
 
 export interface PassiveSkillInput {
@@ -55,6 +56,7 @@ export function activeSkill(def: ActiveSkillInput): SkillDef {
     description: def.description,
     color: def.color,
     effects: def.effects,
+    ...(def.utility ? { utility: true } : {}),
   };
 }
 

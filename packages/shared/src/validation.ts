@@ -203,8 +203,9 @@ export function validateContent(): string[] {
       }
       switch (def.target) {
         case 'direction':
+          if (effect.kind === 'teleport' || effect.kind === 'precision') break;
           if (effect.kind !== 'special_attack' || !effect.pattern || !DIRECTION_PATTERNS.includes(effect.pattern)) {
-            err(`Habilidad ${def.id}: target direction sólo admite ataques especiales direccionales.`);
+            err(`Habilidad ${def.id}: target direction sólo admite ataques especiales direccionales o utilidades de dirección.`);
           }
           break;
         case 'party':
@@ -245,10 +246,12 @@ export function validateContent(): string[] {
     if (duplicates(own.map((s) => s.id)).length > 0) err(`Rama ${roleId}: ids de habilidad duplicados.`);
     const actives = own.filter((s) => s.kind === 'active');
     const coreActives = actives.filter((s) => s.hotbarSlot !== null);
-    const signatureActives = actives.filter((s) => s.hotbarSlot === null);
+    const utilityActives = actives.filter((s) => s.hotbarSlot === null && s.utility);
+    const signatureActives = actives.filter((s) => s.hotbarSlot === null && !s.utility);
     const passives = own.filter((s) => s.kind === 'passive');
     if (coreActives.length !== 4) err(`Rol ${roleId}: debe tener exactamente 4 habilidades activas propias en la barra.`);
     if (signatureActives.length !== 1) err(`Rol ${roleId}: debe tener exactamente 1 habilidad insignia fuera de la barra.`);
+    if (utilityActives.length !== 1) err(`Rol ${roleId}: debe tener exactamente 1 habilidad de utilidad de mazmorra.`);
     if (passives.length !== 2) err(`Rol ${roleId}: debe tener exactamente 2 habilidades pasivas.`);
     for (const skill of signatureActives) {
       if (!skill.hotkey) err(`Habilidad ${skill.id}: la activa insignia necesita tecla especial.`);
@@ -256,6 +259,7 @@ export function validateContent(): string[] {
     }
     const tierCounts = [0, 0, 0];
     for (const skill of skillsForRole(roleId)) {
+      if (skill.utility) continue;
       const tier =
         skill.unlockLevel <= 29 ? 0 : skill.unlockLevel <= 59 ? 1 : skill.unlockLevel <= 89 ? 2 : -1;
       if (tier < 0) {
@@ -448,7 +452,18 @@ export function validateContent(): string[] {
     if (def.spawnPoints.length === 0) err(`Mazmorra ${id}: sin puntos de aparición.`);
     if (!(def.altar.maxHp > 0)) err(`Mazmorra ${id}: vida del altar inválida.`);
     if (def.minParty < 1) err(`Mazmorra ${id}: la party mínima debe ser al menos 1.`);
-    if (def.maxParty < def.minParty || def.maxParty > 5) err(`Mazmorra ${id}: tamaño máximo de party inválido.`);
+    if (def.maxParty < def.minParty || def.maxParty > 6) err(`Mazmorra ${id}: tamaño máximo de party inválido.`);
+    if (def.challenges && def.challenges.length !== 3) err(`Mazmorra ${id}: debe declarar 3 pruebas por nivel.`);
+    if (def.challenges) {
+      for (const kind of def.challenges) {
+        if (!['asedio', 'exploracion', 'sigilo', 'fuerza', 'traslacion', 'precision', 'salas'].includes(kind)) {
+          err(`Mazmorra ${id}: prueba de nivel desconocida ${kind}.`);
+        }
+      }
+    }
+    if (def.minParty >= 6 && id !== 'santuario-abisal') {
+      err(`Mazmorra ${id}: sólo la mazmorra más difícil (Santuario Abisal) puede exigir 6 héroes.`);
+    }
     if (def.recommendedParty < def.minParty || def.recommendedParty > def.maxParty) {
       err(`Mazmorra ${id}: recommendedParty fuera de rango.`);
     }

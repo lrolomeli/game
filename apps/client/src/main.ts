@@ -778,6 +778,10 @@ class App implements GameBridge {
     return mult;
   }
 
+  getLocalEffectKinds(): string[] {
+    return this.getAbilityView().effects.map((effect) => effect.kind);
+  }
+
   getAttackSpeedMultiplier(): number {
     const profile = this.profile;
     if (!profile) return 1;

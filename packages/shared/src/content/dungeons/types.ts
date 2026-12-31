@@ -1,4 +1,4 @@
-import type { DungeonPuzzleMode, MapId, SpeciesId, TilePos } from '../../types';
+import type { DungeonChallengeKind, DungeonPuzzleMode, MapId, SpeciesId, TilePos } from '../../types';
 
 export type DungeonFeatureEventKind = 'bendicion' | 'tesoro' | 'eco' | 'ninguno';
 
@@ -64,6 +64,8 @@ export interface DungeonDef {
   bosses?: DungeonBossDef[];
   /** Combinación única de mecánicas y eventos de la mazmorra. */
   features: DungeonFeaturesDef;
+  /** Prueba de cada uno de los 3 niveles (por defecto, asedio con oleadas y jefe). */
+  challenges?: [DungeonChallengeKind, DungeonChallengeKind, DungeonChallengeKind];
   startDelayMs: number;
   waveDelayMs: number;
   timeLimitMs: number;

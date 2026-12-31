@@ -1,5 +1,96 @@
 import type { DungeonDef } from '../content/dungeons/types';
-import type { PortalDangerTier } from '../types';
+import type {
+  DungeonCapability,
+  DungeonChallengeKind,
+  PortalDangerTier,
+  RoleId,
+} from '../types';
+
+/** Capacidad de mazmorra que aporta cada rol. */
+export const ROLE_CAPABILITY: Record<RoleId, DungeonCapability> = {
+  warrior: 'fuerza',
+  assassin: 'sigilo',
+  cleric: 'traslacion',
+  sorcerer: 'traslacion',
+  summoner: 'traslacion',
+  archer: 'precision',
+  gunslinger: 'precision',
+};
+
+export const CAPABILITY_INFO: Record<DungeonCapability, { label: string; rolesLabel: string; color: string }> = {
+  fuerza: { label: 'Fuerza', rolesLabel: 'Guerrero', color: '#ff9d4d' },
+  sigilo: { label: 'Sigilo', rolesLabel: 'Asesino', color: '#c6a7ff' },
+  traslacion: { label: 'Traslación', rolesLabel: 'Clérigo, Hechicero o Invocador', color: '#5bd7ff' },
+  precision: { label: 'Precisión', rolesLabel: 'Arquero o Pistolero', color: '#9be27a' },
+};
+
+export const CAPABILITY_ORDER: readonly DungeonCapability[] = ['fuerza', 'sigilo', 'traslacion', 'precision'];
+
+/** Prueba de capacidad asociada a cada tipo de nivel (las salas exigen las cuatro). */
+export function challengeCapability(kind: DungeonChallengeKind): DungeonCapability | null {
+  if (kind === 'fuerza' || kind === 'sigilo' || kind === 'traslacion' || kind === 'precision') return kind;
+  return null;
+}
+
+export const CHALLENGE_INFO: Record<DungeonChallengeKind, { title: string; hint: string }> = {
+  asedio: {
+    title: 'Asedio y oleadas',
+    hint: 'Vence las oleadas, rompe el sello y derrota al guardián para abrir el portal.',
+  },
+  exploracion: {
+    title: 'Exploración',
+    hint: 'Sin oleadas: resolved el sello de runas, las rocas y el sendero para abrir el portal.',
+  },
+  sigilo: {
+    title: 'Prueba de sigilo',
+    hint: 'El centinela fulmina a quien no sea invisible. Usa Sigilo (7) del Asesino para llegar al sello sin ser detectado.',
+  },
+  traslacion: {
+    title: 'Prueba de traslación',
+    hint: 'El sello está en una cámara sellada por muros. Usa Traslación (7) de un mago para cruzar y pisarlo.',
+  },
+  fuerza: {
+    title: 'Prueba de fuerza',
+    hint: 'La estatua desata embestidas que matan al grupo. Mantén Coloso (7) del Guerrero para absorberlas y pisa el sello.',
+  },
+  precision: {
+    title: 'Prueba de puntería',
+    hint: 'Dispara a los sellos lejanos con Tiro/Disparo sellado (7) de Arquero o Pistolero.',
+  },
+  salas: {
+    title: 'Salas de clase',
+    hint: 'Cada héroe aparece en el cuarto de su capacidad. Completa las cuatro pruebas para abrir el portal.',
+  },
+};
+
+export function capabilityForRole(role: RoleId): DungeonCapability {
+  return ROLE_CAPABILITY[role];
+}
+
+/** Pruebas por nivel de una mazmorra (por defecto, tres niveles de asedio). */
+export function dungeonChallenges(def: DungeonDef): [DungeonChallengeKind, DungeonChallengeKind, DungeonChallengeKind] {
+  return def.challenges ?? ['asedio', 'asedio', 'asedio'];
+}
+
+/** Capacidades que la mazmorra exige de forma dura para poder entrar. */
+export function dungeonRequiredCapabilities(def: DungeonDef): DungeonCapability[] {
+  const needed = new Set<DungeonCapability>();
+  for (const kind of dungeonChallenges(def)) {
+    if (kind === 'salas') {
+      for (const cap of CAPABILITY_ORDER) needed.add(cap);
+    } else {
+      const cap = challengeCapability(kind);
+      if (cap) needed.add(cap);
+    }
+  }
+  return CAPABILITY_ORDER.filter((cap) => needed.has(cap));
+}
+
+/** Capacidades que faltan en la party (roles de sus miembros). */
+export function missingDungeonCapabilities(def: DungeonDef, roles: readonly RoleId[]): DungeonCapability[] {
+  const have = new Set(roles.map(capabilityForRole));
+  return dungeonRequiredCapabilities(def).filter((cap) => !have.has(cap));
+}
 
 export interface PortalDangerInfo {
   tier: PortalDangerTier;
@@ -47,8 +138,8 @@ export interface DungeonScaling {
   label: DungeonDifficultyLabel;
 }
 
-const SIZE_HP: Record<number, number> = { 1: 1.55, 2: 1.35, 3: 1.12, 4: 1, 5: 0.9 };
-const SIZE_DMG: Record<number, number> = { 1: 1.45, 2: 1.25, 3: 1.12, 4: 1, 5: 0.92 };
+const SIZE_HP: Record<number, number> = { 1: 1.55, 2: 1.35, 3: 1.12, 4: 1, 5: 0.9, 6: 0.82 };
+const SIZE_DMG: Record<number, number> = { 1: 1.45, 2: 1.25, 3: 1.12, 4: 1, 5: 0.92, 6: 0.86 };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -92,13 +183,18 @@ export function scaledEnemyCount(baseCount: number, enemyCountMultiplier: number
 
 export type DungeonPartyCheck =
   | { ok: true }
-  | { ok: false; code: 'PARTY_REQUIRED' | 'PARTY_TOO_SMALL' | 'PARTY_FULL' | 'LEVEL_TOO_LOW'; message: string };
+  | {
+      ok: false;
+      code: 'PARTY_REQUIRED' | 'PARTY_TOO_SMALL' | 'PARTY_FULL' | 'LEVEL_TOO_LOW' | 'MISSING_CAPABILITY';
+      message: string;
+    };
 
 /** Valida si una party cumple los requisitos mínimos para entrar. */
 export function canEnterDungeon(
   def: DungeonDef,
   memberLevels: readonly number[],
   memberCount = memberLevels.length,
+  memberRoles?: readonly RoleId[],
 ): DungeonPartyCheck {
   if (memberCount === 0) {
     return { ok: false, code: 'PARTY_REQUIRED', message: `Necesitas una party de al menos ${def.minParty} héroes para entrar en ${def.name}.` };
@@ -120,6 +216,19 @@ export function canEnterDungeon(
       code: 'LEVEL_TOO_LOW',
       message: `Todos los miembros deben ser al menos nivel ${def.requiredLevel} para entrar en ${def.name}.`,
     };
+  }
+  if (memberRoles && memberRoles.length > 0) {
+    const missing = missingDungeonCapabilities(def, memberRoles);
+    if (missing.length > 0) {
+      const detail = missing
+        .map((cap) => `${CAPABILITY_INFO[cap].label} (${CAPABILITY_INFO[cap].rolesLabel})`)
+        .join(', ');
+      return {
+        ok: false,
+        code: 'MISSING_CAPABILITY',
+        message: `${def.name} exige una clase concreta para sus pruebas: falta ${detail}.`,
+      };
+    }
   }
   return { ok: true };
 }
