@@ -93,7 +93,6 @@ export const VILLA_RAIZ_MAP: GameMapDef = {
       { id: 'curandera', name: 'Curandera Lía', kind: 'healer', x: 15, y: 8, sprite: 'npc_healer' },
       { id: 'bazar', name: 'Tendero Tilo', kind: 'shop', x: 11, y: 8, sprite: 'npc_merchant' },
       { id: 'maestra-eira', name: 'Maestra Eira', kind: 'trainer', x: 13, y: 8, sprite: 'npc_smith_lake' },
-      { id: 'cronista', name: 'Cronista de Mazmorras', kind: 'chronicler', x: 12, y: 8, sprite: 'npc_hermit' },
     ],
     nodes: [],
     encounterTable: [],

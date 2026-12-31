@@ -1,7 +1,7 @@
 import type { Direction, MapId, MapMusicId, SpeciesId, TilePos } from '../../types';
 import type { TileChar } from '../tiles';
 
-export type NpcKind = 'board' | 'healer' | 'shop' | 'forge' | 'trainer' | 'dungeon' | 'chronicler';
+export type NpcKind = 'board' | 'healer' | 'shop' | 'forge' | 'trainer' | 'dungeon';
 
 export interface NpcDef {
   id: string;

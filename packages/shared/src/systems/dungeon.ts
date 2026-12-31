@@ -42,24 +42,24 @@ export const CHALLENGE_INFO: Record<DungeonChallengeKind, { title: string; hint:
     hint: 'Sin oleadas: resolved el sello de runas, las rocas y el sendero para abrir el portal.',
   },
   sigilo: {
-    title: 'Prueba de sigilo',
-    hint: 'El centinela fulmina a quien no sea invisible. Usa Sigilo (7) del Asesino para llegar al sello sin ser detectado.',
+    title: 'El centinela',
+    hint: 'Un centinela emite pulsos de luz que matan al instante a quien puede ver. Lo que no se ve pasa desapercibido; el sello espera al otro lado.',
   },
   traslacion: {
-    title: 'Prueba de traslación',
-    hint: 'El sello está en una cámara sellada por muros. Usa Traslación (7) de un mago para cruzar y pisarlo.',
+    title: 'La cámara sellada',
+    hint: 'El sello descansa en una cámara sin puertas, rodeada de muros. Solo quien puede cruzar el vacío puede alcanzarlo.',
   },
   fuerza: {
-    title: 'Prueba de fuerza',
-    hint: 'La estatua desata embestidas que matan al grupo. Mantén Coloso (7) del Guerrero para absorberlas y pisa el sello.',
+    title: 'La estatua colosal',
+    hint: 'La estatua golpea el suelo con fuerza mortal. Alguien capaz de absorber ese golpe debe llegar al sello.',
   },
   precision: {
-    title: 'Prueba de puntería',
-    hint: 'Dispara a los sellos lejanos con Tiro/Disparo sellado (7) de Arquero o Pistolero.',
+    title: 'Los sellos lejanos',
+    hint: 'Dos sellos esperan fuera de alcance. Solo un disparo certero puede despertarlos.',
   },
   salas: {
-    title: 'Salas de clase',
-    hint: 'Cada héroe aparece en el cuarto de su capacidad. Completa las cuatro pruebas para abrir el portal.',
+    title: 'Las cuatro cámaras',
+    hint: 'El grupo se separa en cuatro cámaras. Cada héroe debe superar la prueba de su clase para abrir el portal.',
   },
 };
 

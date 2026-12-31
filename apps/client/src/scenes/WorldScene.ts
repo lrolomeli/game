@@ -3703,9 +3703,7 @@ export class WorldScene extends Phaser.Scene {
                 ? `Maestra Eira: prueba del ${ROLES[profile.role].name}`
                 : npc.kind === 'dungeon'
                   ? `${npc.name}: entrar en la mazmorra`
-                  : npc.kind === 'chronicler'
-                    ? `${npc.name}: consultar mazmorras, pruebas y clases`
-                    : 'Forja: mejorar arma';
+                  : 'Forja: mejorar arma';
       return {
         kind: 'npc',
         id: npc.id,
