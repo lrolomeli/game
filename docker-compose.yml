@@ -12,6 +12,7 @@ services:
       PORT: 3000
       HOST: 0.0.0.0
       DB_PATH: /data/game.sqlite
+      ADMIN_NAMES: "Pelon,cessna"
     volumes:
       - raiz-data:/data
     healthcheck:
