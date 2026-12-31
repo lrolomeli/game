@@ -1,13 +1,32 @@
 import { getMapList } from '../content/maps';
 import { QUESTS } from '../content/quests';
-import { MAX_PLAYER_LEVEL } from '../rules';
+import { MAX_PLAYER_LEVEL, POTION_HEAL_PERCENT, POTION_MIN_HEAL, SECONDARY_ATTACK_LEVEL } from '../rules';
 
 export const PLAYER_BASE_HP = 40;
 export const PLAYER_HP_PER_LEVEL = 10;
 export const PLAYER_DAMAGE_PER_LEVEL = 0.06;
 
+/**
+ * XP necesaria para el siguiente nivel. Hasta el nivel 10 mantiene la curva
+ * original; a partir de ahí crece más despacio para que los 255 niveles sean
+ * alcanzables con el contenido de las cavernas.
+ */
 export function playerXpToNext(level: number): number {
-  return 100 + (level - 1) * 120;
+  if (level <= 10) return 100 + (level - 1) * 120;
+  // La progresión a partir del nivel 11 es ~20× más lenta para que llegar
+  // al nivel 73 cueste muchas horas de juego y no se alcance en dos horas.
+  return (1180 + (level - 11) * 35) * 20;
+}
+
+/** Curación de una poción (porcentaje de vida máxima, con mínimo). */
+export function potionHealAmount(maxHp: number): number {
+  return Math.max(POTION_MIN_HEAL, Math.round(Math.max(1, maxHp) * POTION_HEAL_PERCENT));
+}
+
+/** Probabilidad de que un salvaje suelte una poción al ser derrotado o capturado. */
+export function potionDropChance(wildLevel: number, captured: boolean): number {
+  const base = captured ? 0.5 : 0.22;
+  return Math.min(0.85, base + Math.max(0, wildLevel) * 0.004);
 }
 
 export function playerMaxHp(level: number, bonus = 0): number {
@@ -60,6 +79,8 @@ export interface HuntRewards {
   companionXp: number;
   coins: number;
   essences: number;
+  /** Pociones garantizadas (las capturas siempre sueltan una). */
+  potions: number;
 }
 
 /** Recompensas por cazar (derrotar o capturar) a un salvaje de cierto nivel. */
@@ -69,6 +90,7 @@ export function huntRewards(wildLevel: number, captured: boolean): HuntRewards {
     companionXp: captured ? 12 + wildLevel * 5 : 10 + wildLevel * 4,
     coins: 5 + wildLevel * 2,
     essences: 1 + Math.floor(wildLevel / 5),
+    potions: captured ? 1 : 0,
   };
 }
 
@@ -94,6 +116,9 @@ export function unlockNotices(level: number): string[] {
   for (const map of unlocks.maps) notices.push(`Nuevo mapa desbloqueado: ${map}. Encuentra su forja para mejorar tu arma.`);
   if (unlocks.quests.length > 0) {
     notices.push(`Nuevas misiones disponibles en el diario: ${unlocks.quests.join(', ')}.`);
+  }
+  if (level === SECONDARY_ATTACK_LEVEL) {
+    notices.push('¡Nuevo ataque secundario desbloqueado! Pulsa R para golpear a varios animales a la vez.');
   }
   return notices;
 }

@@ -54,6 +54,13 @@ function buildTown(): TileChar[][] {
     { x: 19, y: 14 },
   ];
   for (const f of flowers) decorate(g, f.x, f.y, 'f', ['.']);
+
+  // Camino vertical norte hacia el Claro Tranquilo.
+  rect(g, 19, 0, 2, 7, 'p');
+
+  // Dos pasajes de alto nivel: uno a mitad de camino y otro al final.
+  rect(g, 9, 0, 2, 7, 'p'); // norte: Corazón del Abismo (nivel medio-alto)
+  rect(g, 14, 12, 2, 8, 'p'); // sur: Santuario del Vacío (nivel final)
   return g;
 }
 
@@ -74,13 +81,19 @@ export const VILLA_RAIZ_MAP: GameMapDef = {
     exits: [
       { x: 29, y: 9, toMapId: 'ruta-1', toX: 4, toY: 12, toDir: 'right', requiredLevel: 1 },
       { x: 29, y: 10, toMapId: 'ruta-1', toX: 4, toY: 12, toDir: 'right', requiredLevel: 1 },
+      { x: 19, y: 0, toMapId: 'claro-tranquilo', toX: 16, toY: 18, toDir: 'down', requiredLevel: 1 },
+      { x: 20, y: 0, toMapId: 'claro-tranquilo', toX: 16, toY: 18, toDir: 'down', requiredLevel: 1 },
+      { x: 9, y: 0, toMapId: 'corazon-del-abismo', toX: 5, toY: 12, toDir: 'down', requiredLevel: 25 },
+      { x: 10, y: 0, toMapId: 'corazon-del-abismo', toX: 5, toY: 12, toDir: 'down', requiredLevel: 25 },
+      { x: 14, y: 19, toMapId: 'santuario-del-vacio', toX: 5, toY: 13, toDir: 'up', requiredLevel: 130 },
+      { x: 15, y: 19, toMapId: 'santuario-del-vacio', toX: 5, toY: 13, toDir: 'up', requiredLevel: 130 },
     ],
     npcs: [
       { id: 'tablon', name: 'Tablón de misiones', kind: 'board', x: 10, y: 8, sprite: 'npc_board' },
       { id: 'curandera', name: 'Curandera Lía', kind: 'healer', x: 15, y: 8, sprite: 'npc_healer' },
       { id: 'bazar', name: 'Tendero Tilo', kind: 'shop', x: 11, y: 8, sprite: 'npc_merchant' },
       { id: 'maestra-eira', name: 'Maestra Eira', kind: 'trainer', x: 13, y: 8, sprite: 'npc_smith_lake' },
-      { id: 'capitan-dorn', name: 'Capitán Dorn', kind: 'dungeon', x: 17, y: 8, sprite: 'npc_ranger' },
+      { id: 'capitan-dorn', name: 'Capitán Dorn', kind: 'dungeon', x: 17, y: 8, sprite: 'npc_ranger', dungeonId: 'defensa-villa-raiz' },
     ],
     nodes: [],
     encounterTable: [],

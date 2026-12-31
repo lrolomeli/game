@@ -22,11 +22,14 @@ export const ASSASSIN_SKILLS = [
     short: 'DA',
     unlockLevel: 2,
     hotbarSlot: 2,
-    target: 'party',
+    target: 'self',
     cooldownByRank: [24_000, 21_000, 18_000],
     color: '#a78bfa',
-    description: 'El grupo se mueve entre las sombras: velocidad ×1,25 / 1,32 / 1,40 durante 6 s.',
-    effects: [{ kind: 'haste', values: [1.25, 1.32, 1.4], durationMs: 6000 }],
+    description: 'El asesino se funde con las sombras: velocidad ×1,25 / 1,32 / 1,40 y +20 / 30 / 40 % de XP durante 6 s.',
+    effects: [
+      { kind: 'haste', values: [1.25, 1.32, 1.4], durationMs: 6000 },
+      { kind: 'xp_bonus', values: [0.2, 0.3, 0.4], durationMs: 6000 },
+    ],
   }),
   activeSkill({
     id: 'marca-del-cazador',

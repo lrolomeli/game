@@ -14,7 +14,7 @@ import type {
   WeaponId,
 } from '@game/shared';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 12;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS players (
@@ -30,10 +30,16 @@ CREATE TABLE IF NOT EXISTS players (
   hp INTEGER NOT NULL DEFAULT 40,
   max_hp INTEGER NOT NULL DEFAULT 40,
   animabolas INTEGER NOT NULL DEFAULT 12,
+  potions INTEGER NOT NULL DEFAULT 0,
+  return_maps INTEGER NOT NULL DEFAULT 0,
+  revive_items INTEGER NOT NULL DEFAULT 1,
+  mana INTEGER NOT NULL DEFAULT 999999,
+  max_mana INTEGER NOT NULL DEFAULT 999999,
   money INTEGER NOT NULL DEFAULT 0,
   essences INTEGER NOT NULL DEFAULT 0,
   skill_points INTEGER NOT NULL DEFAULT 0,
   map_id TEXT NOT NULL,
+  last_city TEXT NOT NULL DEFAULT 'villa-raiz',
   channel INTEGER NOT NULL DEFAULT 1,
   x INTEGER NOT NULL,
   y INTEGER NOT NULL,
@@ -51,7 +57,8 @@ CREATE TABLE IF NOT EXISTS creatures (
   name TEXT NOT NULL,
   level INTEGER NOT NULL,
   xp INTEGER NOT NULL DEFAULT 0,
-  team_slot INTEGER CHECK (team_slot IS NULL OR (team_slot >= 0 AND team_slot <= 2)),
+  team_slot INTEGER CHECK (team_slot IS NULL OR (team_slot >= 0 AND team_slot <= 4)),
+  fallen INTEGER NOT NULL DEFAULT 0,
   caught_at INTEGER NOT NULL
 );
 
@@ -68,7 +75,7 @@ CREATE TABLE IF NOT EXISTS quests (
 CREATE TABLE IF NOT EXISTS player_skills (
   player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
   skill_id TEXT NOT NULL,
-  rank INTEGER NOT NULL CHECK (rank >= 1 AND rank <= 3),
+  rank INTEGER NOT NULL CHECK (rank >= 1),
   PRIMARY KEY(player_id, skill_id)
 );
 
@@ -86,6 +93,14 @@ CREATE TABLE IF NOT EXISTS player_dungeon_clears (
   last_clear_at INTEGER,
   PRIMARY KEY(player_id, dungeon_id)
 );
+
+CREATE TABLE IF NOT EXISTS friends (
+  player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  friend_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(player_id, friend_id)
+);
+CREATE INDEX IF NOT EXISTS idx_friends_player ON friends(player_id);
 `;
 
 interface PlayerRow {
@@ -101,10 +116,16 @@ interface PlayerRow {
   hp: number;
   max_hp: number;
   animabolas: number;
+  potions: number;
+  return_maps: number;
+  revive_items: number;
+  mana: number;
+  max_mana: number;
   money: number;
   essences: number;
   skill_points: number;
   map_id: string;
+  last_city: string;
   channel: number;
   x: number;
   y: number;
@@ -118,6 +139,7 @@ interface CreatureRow {
   level: number;
   xp: number;
   team_slot: number | null;
+  fallen: number;
   caught_at: number;
 }
 
@@ -201,8 +223,141 @@ export class GameDatabase {
     else if (!columns.includes('skill_points')) this.migrateV2ToV3();
     if (!this.tableColumns('players').includes('role')) this.migrateV3ToV4();
     if (!this.tableColumns('players').includes('pin_hash')) this.migrateV4ToV5();
+    if (!this.tableColumns('players').includes('potions')) this.migrateV5ToV6();
+    if (this.skillsTableHasRankLimit()) this.migrateV6ToV7();
+    if (!this.tableColumns('players').includes('return_maps')) this.migrateV8ToV9();
+    if (!this.tableColumns('players').includes('mana')) this.migrateV9ToV10();
+    if (!this.tableColumns('players').includes('last_city')) this.migrateV10ToV11();
+    if (!this.tableColumns('players').includes('revive_items')) this.migrateV11ToV12();
     this.db.exec(SCHEMA);
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  }
+
+  /** Migra v11 → v12: equipo de 5 criaturas, estado caído y objetos de revivir. */
+  private migrateV11ToV12(): void {
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('DROP INDEX IF EXISTS idx_creatures_player;');
+      this.db.exec('DROP INDEX IF EXISTS idx_creatures_team_slot;');
+      this.db.exec('ALTER TABLE players ADD COLUMN revive_items INTEGER NOT NULL DEFAULT 1;');
+      this.db.exec('ALTER TABLE creatures RENAME TO creatures_old;');
+      this.db.exec(`
+        CREATE TABLE creatures (
+          id TEXT PRIMARY KEY,
+          player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+          species_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          level INTEGER NOT NULL,
+          xp INTEGER NOT NULL DEFAULT 0,
+          team_slot INTEGER CHECK (team_slot IS NULL OR (team_slot >= 0 AND team_slot <= 4)),
+          fallen INTEGER NOT NULL DEFAULT 0,
+          caught_at INTEGER NOT NULL
+        );
+      `);
+      this.db.exec(`
+        INSERT INTO creatures (id, player_id, species_id, name, level, xp, team_slot, fallen, caught_at)
+        SELECT id, player_id, species_id, name, level, xp, team_slot, 0, caught_at FROM creatures_old;
+      `);
+      this.db.exec('DROP TABLE creatures_old;');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_creatures_player ON creatures(player_id);');
+      this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_creatures_team_slot
+        ON creatures(player_id, team_slot) WHERE team_slot IS NOT NULL;`);
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  /** Migra v10 → v11: última ciudad visitada para reaparecer al morir. */
+  private migrateV10ToV11(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec("ALTER TABLE players ADD COLUMN last_city TEXT NOT NULL DEFAULT 'villa-raiz';");
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  /** Migra v9 → v10: maná actual/máximo (por ahora ilimitado para todos). */
+  private migrateV9ToV10(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('ALTER TABLE players ADD COLUMN mana INTEGER NOT NULL DEFAULT 999999;');
+      this.db.exec('ALTER TABLE players ADD COLUMN max_mana INTEGER NOT NULL DEFAULT 999999;');
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  /** Migra v8 → v9: mapas de regreso a Villa Raíz sin tocar partidas existentes. */
+  private migrateV8ToV9(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('ALTER TABLE players ADD COLUMN return_maps INTEGER NOT NULL DEFAULT 0;');
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  private skillsTableHasRankLimit(): boolean {
+    const row = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'player_skills'")
+      .get() as unknown as { sql?: string } | undefined;
+    return Boolean(row?.sql && /rank\s*<=\s*3/i.test(row.sql));
+  }
+
+  /** Migra v6 → v7: quita el límite de rango 3 de player_skills conservando todo el progreso. */
+  private migrateV6ToV7(): void {
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('ALTER TABLE player_skills RENAME TO player_skills_old;');
+      this.db.exec(`
+        CREATE TABLE player_skills (
+          player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+          skill_id TEXT NOT NULL,
+          rank INTEGER NOT NULL CHECK (rank >= 1),
+          PRIMARY KEY(player_id, skill_id)
+        );
+      `);
+      this.db.exec('INSERT INTO player_skills (player_id, skill_id, rank) SELECT player_id, skill_id, rank FROM player_skills_old;');
+      this.db.exec('DROP TABLE player_skills_old;');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_skills_player ON player_skills(player_id);');
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  /** Migra v5 → v6: inventario de pociones (no toca ninguna partida existente). */
+  private migrateV5ToV6(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('ALTER TABLE players ADD COLUMN potions INTEGER NOT NULL DEFAULT 0;');
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
   }
 
   /** Migra v4 → v5: clave de acceso opcional (los personajes antiguos la fijan al entrar por primera vez). */
@@ -371,6 +526,7 @@ export class GameDatabase {
       xp: c.xp,
       teamSlot: c.team_slot,
       caughtAt: c.caught_at,
+      fallen: c.fallen === 1,
     }));
     const team = creatures.filter((c) => c.teamSlot !== null).sort((a, b) => (a.teamSlot ?? 0) - (b.teamSlot ?? 0));
     const box = creatures.filter((c) => c.teamSlot === null);
@@ -394,11 +550,17 @@ export class GameDatabase {
       hp: row.hp,
       maxHp: row.max_hp,
       animabolas: row.animabolas,
+      potions: row.potions ?? 0,
+      returnMaps: row.return_maps ?? 0,
+      reviveItems: row.revive_items ?? 0,
+      mana: row.mana ?? 999999,
+      maxMana: row.max_mana ?? 999999,
       money: row.money,
       essences: row.essences,
       skillPoints: row.skill_points,
       skills,
       mapId: row.map_id as MapId,
+      lastCity: (row.last_city ?? 'villa-raiz') as MapId,
       channel: row.channel,
       x: row.x,
       y: row.y,
@@ -436,8 +598,8 @@ export class GameDatabase {
       this.db
         .prepare(
           `INSERT INTO players
-            (id, name, gender, appearance, role, weapon, weapon_level, level, xp, hp, max_hp, animabolas, money, essences, skill_points, map_id, channel, x, y, dir, created_at, last_seen)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, name, gender, appearance, role, weapon, weapon_level, level, xp, hp, max_hp, animabolas, potions, return_maps, revive_items, mana, max_mana, money, essences, skill_points, map_id, last_city, channel, x, y, dir, created_at, last_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              gender = excluded.gender,
@@ -450,10 +612,16 @@ export class GameDatabase {
              hp = excluded.hp,
              max_hp = excluded.max_hp,
              animabolas = excluded.animabolas,
+             potions = excluded.potions,
+             return_maps = excluded.return_maps,
+             revive_items = excluded.revive_items,
+             mana = excluded.mana,
+             max_mana = excluded.max_mana,
              money = excluded.money,
              essences = excluded.essences,
              skill_points = excluded.skill_points,
              map_id = excluded.map_id,
+             last_city = excluded.last_city,
              channel = excluded.channel,
              x = excluded.x,
              y = excluded.y,
@@ -473,10 +641,16 @@ export class GameDatabase {
           profile.hp,
           profile.maxHp,
           profile.animabolas,
+          profile.potions,
+          profile.returnMaps,
+          profile.reviveItems,
+          profile.mana,
+          profile.maxMana,
           profile.money,
           profile.essences,
           profile.skillPoints,
           profile.mapId,
+          profile.lastCity ?? 'villa-raiz',
           profile.channel,
           profile.x,
           profile.y,
@@ -488,17 +662,28 @@ export class GameDatabase {
       // Libera las ranuras primero para evitar conflictos al reasignar equipo.
       this.db.prepare('UPDATE creatures SET team_slot = NULL WHERE player_id = ? AND team_slot IS NOT NULL').run(profile.id);
       const upsertCreature = this.db.prepare(
-        `INSERT INTO creatures (id, player_id, species_id, name, level, xp, team_slot, caught_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO creatures (id, player_id, species_id, name, level, xp, team_slot, fallen, caught_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            species_id = excluded.species_id,
            name = excluded.name,
            level = excluded.level,
            xp = excluded.xp,
-           team_slot = excluded.team_slot`,
+           team_slot = excluded.team_slot,
+           fallen = excluded.fallen`,
       );
       for (const c of [...profile.team, ...profile.box]) {
-        upsertCreature.run(c.id, profile.id, c.speciesId, c.name, c.level, c.xp, c.teamSlot, c.caughtAt);
+        upsertCreature.run(
+          c.id,
+          profile.id,
+          c.speciesId,
+          c.name,
+          c.level,
+          c.xp,
+          c.teamSlot,
+          c.fallen ? 1 : 0,
+          c.caughtAt,
+        );
       }
 
       const upsertQuest = this.db.prepare(
@@ -517,7 +702,7 @@ export class GameDatabase {
       this.db.prepare('DELETE FROM player_skills WHERE player_id = ?').run(profile.id);
       const insertSkill = this.db.prepare('INSERT INTO player_skills (player_id, skill_id, rank) VALUES (?, ?, ?)');
       for (const [skillId, rank] of Object.entries(profile.skills)) {
-        const clean = Math.max(1, Math.min(3, Math.floor(rank || 0)));
+        const clean = Math.max(1, Math.floor(rank || 0));
         if (rank >= 1) insertSkill.run(profile.id, skillId, clean);
       }
 
@@ -557,6 +742,70 @@ export class GameDatabase {
     const result: Record<string, number> = {};
     for (const row of rows) result[row.dungeon_id] = row.clears;
     return result;
+  }
+
+  /** Añade una amistad mutua (dos filas) sin duplicar. */
+  addFriend(playerId: string, friendId: string, now: number = Date.now()): void {
+    if (playerId === friendId) return;
+    const stmt = this.db.prepare(
+      'INSERT OR IGNORE INTO friends (player_id, friend_id, created_at) VALUES (?, ?, ?)',
+    );
+    stmt.run(playerId, friendId, now);
+    stmt.run(friendId, playerId, now);
+  }
+
+  /** Elimina la amistad en ambos sentidos. */
+  removeFriend(playerId: string, friendId: string): void {
+    this.db
+      .prepare(
+        'DELETE FROM friends WHERE (player_id = ? AND friend_id = ?) OR (player_id = ? AND friend_id = ?)',
+      )
+      .run(playerId, friendId, friendId, playerId);
+  }
+
+  areFriends(playerId: string, friendId: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS ok FROM friends WHERE player_id = ? AND friend_id = ?')
+      .get(playerId, friendId) as unknown as { ok: number } | undefined;
+    return Boolean(row);
+  }
+
+  getFriendSummaries(playerId: string): Array<{
+    id: string;
+    name: string;
+    level: number;
+    role: string;
+    mapId: string;
+    channel: number;
+    lastSeen: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.name, p.level, p.role, p.map_id, p.channel, p.last_seen
+         FROM friends f
+         JOIN players p ON p.id = f.friend_id
+         WHERE f.player_id = ?
+         ORDER BY p.name COLLATE NOCASE ASC`,
+      )
+      .all(playerId) as unknown as Array<{
+      id: string;
+      name: string;
+      level: number;
+      role: string;
+  map_id: string;
+  last_city: string;
+  channel: number;
+      last_seen: number;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      level: row.level,
+      role: row.role,
+      mapId: row.map_id,
+      channel: row.channel,
+      lastSeen: row.last_seen,
+    }));
   }
 
   deletePlayer(id: string): void {

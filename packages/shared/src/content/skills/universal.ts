@@ -1,8 +1,27 @@
 import { activeSkill } from './helpers';
+import {
+  ATTACK_SKILL_MAX_RANK,
+  SECONDARY_ATTACK_LEVEL,
+  SECONDARY_ATTACK_MANA_COST,
+  SECONDARY_ATTACK_MAX_TARGETS,
+} from '../../rules';
+
+const PRIMARY_ATTACK_VALUES = Array.from({ length: ATTACK_SKILL_MAX_RANK }, (_, index) =>
+  Number((1.05 + index * 0.04).toFixed(2)),
+);
+const MULTI_ATTACK_VALUES = Array.from({ length: ATTACK_SKILL_MAX_RANK }, (_, index) =>
+  Number((1.15 + index * 0.06).toFixed(2)),
+);
+
+const ELITE_ATTACK_RANK = 10;
+const attackValues = (base: number, step: number): number[] =>
+  Array.from({ length: ELITE_ATTACK_RANK }, (_, index) => Number((base + index * step).toFixed(2)));
+const attackCooldowns = (base: number, step: number): number[] =>
+  Array.from({ length: ELITE_ATTACK_RANK }, (_, index) => Math.max(1500, Math.round(base - index * step)));
 
 /**
- * Única habilidad universal: utilidad de movimiento para cualquier rol.
- * El resto de habilidades (incluidos los poderes de grupo) son propias de cada rol.
+ * Habilidades universales: Paso Veloz (tecla 1) y los dos ataques principales.
+ * No hay maestrías genéricas repetidas: cada clase tiene su propia rama única.
  */
 export const UNIVERSAL_SKILLS = [
   activeSkill({
@@ -18,5 +37,152 @@ export const UNIVERSAL_SKILLS = [
     description:
       'Acelera tu paso durante 8 s: velocidad de movimiento ×1,30 / 1,40 / 1,50. Sirve para recorrer el mundo más rápido.',
     effects: [{ kind: 'haste', values: [1.3, 1.4, 1.5], durationMs: 8000 }],
+  }),
+  activeSkill({
+    id: 'ataque-primario',
+    classId: 'universal',
+    name: 'Ataque Principal',
+    short: 'AP',
+    unlockLevel: 1,
+    hotbarSlot: null,
+    hotkey: 'Espacio/J',
+    target: 'direction',
+    cooldownMs: 0,
+    maxRank: ATTACK_SKILL_MAX_RANK,
+    color: '#f4d35e',
+    description:
+      'Tu ataque principal de arma. Se aprende y sube de rango con puntos: ×1,05 de daño en rango 1 hasta ×1,81 en rango 20.',
+    effects: [{ kind: 'special_attack', pattern: 'front1', values: PRIMARY_ATTACK_VALUES }],
+  }),
+  activeSkill({
+    id: 'ataque-multiple',
+    classId: 'universal',
+    name: 'Ataque Múltiple',
+    short: 'AM',
+    unlockLevel: SECONDARY_ATTACK_LEVEL,
+    hotbarSlot: null,
+    hotkey: 'R',
+    target: 'self',
+    cooldownMs: 0,
+    manaCost: SECONDARY_ATTACK_MANA_COST,
+    maxRank: ATTACK_SKILL_MAX_RANK,
+    color: '#ffc24a',
+    description:
+      'Golpe en área de radio 3 alrededor del héroe que daña hasta 6 animales a la vez. Sin enfriamiento: puede usarse en todo momento siempre que tengas magia. Daño ×1,15 en rango 1 hasta ×2,29 en rango 20.',
+    effects: [
+      { kind: 'special_attack', pattern: 'around3', values: MULTI_ATTACK_VALUES, maxTargets: SECONDARY_ATTACK_MAX_TARGETS },
+    ],
+  }),
+  activeSkill({
+    id: 'lanza-solar',
+    classId: 'universal',
+    name: 'Lanza Solar',
+    short: 'LS',
+    unlockLevel: 60,
+    hotbarSlot: null,
+    hotkey: '6',
+    target: 'direction',
+    cooldownByRank: attackCooldowns(2200, 22),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 20,
+    color: '#ffe08a',
+    description: 'Lanza un rayo solar que atraviesa hasta 5 enemigos en línea (×1,8 a ×2,7). Enfriamiento mínimo: 2 s.',
+    effects: [{ kind: 'special_attack', pattern: 'line_pierce4', values: attackValues(1.8, 0.1), maxTargets: 5 }],
+  }),
+  activeSkill({
+    id: 'onda-sismica',
+    classId: 'universal',
+    name: 'Onda Sísmica',
+    short: 'OS',
+    unlockLevel: 90,
+    hotbarSlot: null,
+    hotkey: '7',
+    target: 'self',
+    cooldownByRank: attackCooldowns(2400, 40),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 25,
+    color: '#d8a060',
+    description: 'Golpea el suelo y expande una onda sísmica que alcanza a todos los monstruos visibles en tu rango de visión. Golpea más suave (×1,0 a ×1,45) pero se esparce por toda la pantalla. Enfriamiento mínimo: 2 s.',
+    effects: [{ kind: 'special_attack', pattern: 'vision', values: attackValues(1.0, 0.05), maxTargets: 24 }],
+  }),
+  activeSkill({
+    id: 'tormenta-de-fuego',
+    classId: 'universal',
+    name: 'Tormenta de Fuego',
+    short: 'TF',
+    unlockLevel: 120,
+    hotbarSlot: null,
+    hotkey: '8',
+    target: 'direction',
+    cooldownByRank: attackCooldowns(4200, 170),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 30,
+    color: '#ff7a3a',
+    description: 'Abanico de llamas que abrasa hasta 5 enemigos en cono (×1,8 a ×2,7).',
+    effects: [{ kind: 'special_attack', pattern: 'cone4', values: attackValues(1.8, 0.1), maxTargets: 5 }],
+  }),
+  activeSkill({
+    id: 'centella-celeste',
+    classId: 'universal',
+    name: 'Centella Celeste',
+    short: 'CC',
+    unlockLevel: 150,
+    hotbarSlot: null,
+    hotkey: '9',
+    target: 'direction',
+    cooldownByRank: attackCooldowns(4000, 160),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 35,
+    color: '#7fd8ff',
+    description: 'Relámpago que impacta y salta a enemigos adyacentes (×1,9 a ×2,8).',
+    effects: [{ kind: 'special_attack', pattern: 'splash_line', values: attackValues(1.9, 0.1), maxTargets: 6 }],
+  }),
+  activeSkill({
+    id: 'vortice-abisal',
+    classId: 'universal',
+    name: 'Vórtice Abisal',
+    short: 'VA',
+    unlockLevel: 180,
+    hotbarSlot: null,
+    hotkey: '0',
+    target: 'self',
+    cooldownByRank: attackCooldowns(6000, 220),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 40,
+    color: '#b07aff',
+    description: 'Vórtice oscuro en radio 3 que arrastra y daña a los enemigos cercanos (×2,0 a ×2,9).',
+    effects: [{ kind: 'special_attack', pattern: 'around3', values: attackValues(2.0, 0.1), maxTargets: 8 }],
+  }),
+  activeSkill({
+    id: 'juicio-estelar',
+    classId: 'universal',
+    name: 'Juicio Estelar',
+    short: 'JE',
+    unlockLevel: 210,
+    hotbarSlot: null,
+    hotkey: 'Z',
+    target: 'direction',
+    cooldownByRank: attackCooldowns(5000, 200),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 45,
+    color: '#ff8ae0',
+    description: 'Lluvia de estrellas en abanico que castiga a los enemigos al frente (×2,0 a ×2,9).',
+    effects: [{ kind: 'special_attack', pattern: 'cone4', values: attackValues(2.0, 0.1), maxTargets: 6 }],
+  }),
+  activeSkill({
+    id: 'devastacion-total',
+    classId: 'universal',
+    name: 'Devastación Total',
+    short: 'DT',
+    unlockLevel: 240,
+    hotbarSlot: null,
+    hotkey: 'X',
+    target: 'self',
+    cooldownByRank: attackCooldowns(8000, 250),
+    maxRank: ELITE_ATTACK_RANK,
+    manaCost: 60,
+    color: '#ff4a4a',
+    description: 'Explosión devastadora en radio 3 que alcanza hasta 8 enemigos (×2,5 a ×3,4).',
+    effects: [{ kind: 'special_attack', pattern: 'around3', values: attackValues(2.5, 0.1), maxTargets: 8 }],
   }),
 ];

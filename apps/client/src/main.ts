@@ -17,12 +17,14 @@ import {
 } from '@game/shared';
 import { MusicManager } from './audio';
 import { EVENTS, type GameBridge, type InteractTarget } from './bridge';
+import { loadKeybinds } from './keybinds';
 import { NetClient } from './net';
 import { BootScene } from './scenes/BootScene';
 import { WorldScene } from './scenes/WorldScene';
 import { GameUI, type AbilityStateView, type JoinData } from './ui';
 
 const SESSION_KEY = 'raiz-session';
+const KNOWN_ACCOUNT_KEY = 'raiz-known-account';
 
 interface Session {
   token: string;
@@ -54,6 +56,22 @@ function readStoredSession(): Session | null {
 function writeStoredSession(session: Session): void {
   try {
     window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+
+function clearStoredSession(): void {
+  try {
+    window.sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+
+function writeKnownAccount(session: Session): void {
+  try {
+    window.localStorage.setItem(KNOWN_ACCOUNT_KEY, JSON.stringify(session));
   } catch {
     /* almacenamiento no disponible */
   }
@@ -95,10 +113,14 @@ class App implements GameBridge {
   private cooldownsAt = 0;
   private party: PartySnapshot | null = null;
   private dungeonState: Extract<ServerMessage, { type: 'dungeon:state' }>['state'] | null = null;
+  private keybinds: Record<string, string> = {};
+  private readonly activeSummons = new Set<string>();
 
   constructor() {
     this.ui = new GameUI(document.getElementById('app')!, {
       onJoin: (data) => this.handleJoin(data),
+      onQuickLogin: (account) => this.handleQuickLogin(account),
+      onLogout: () => this.logout(),
       onReconnect: () => this.handleReconnect(),
       onVolumeChange: (volume) => this.music.setVolume(volume),
       onToggleMute: () => this.music.toggleMute(),
@@ -106,7 +128,17 @@ class App implements GameBridge {
       onQuestClaim: (questId) => this.send({ type: 'quest:claim', questId }),
       onTeamEquip: (creatureId) => this.send({ type: 'team:equip', creatureId }),
       onTeamUnequip: (creatureId) => this.send({ type: 'team:unequip', creatureId }),
+      onReviveCreature: (creatureId) => this.send({ type: 'creature:revive', creatureId }),
       onBuyBalls: (quantity) => this.send({ type: 'shop:buyBalls', quantity }),
+      onBuyPotions: (quantity) => this.send({ type: 'shop:buyPotions', quantity }),
+      onBuyMaps: (quantity) => this.send({ type: 'shop:buyMaps', quantity }),
+      onBuyRevives: (quantity) => this.send({ type: 'shop:buyRevives', quantity }),
+      onUsePotion: () => {
+        if (this.net?.isOpen && this.profile && !this.profile.downed) this.send({ type: 'potion:use' });
+      },
+      onUseReturnMap: () => {
+        if (this.net?.isOpen && this.profile && !this.profile.downed) this.send({ type: 'return:useMap' });
+      },
       onUpgradeWeapon: () => this.send({ type: 'weapon:upgrade' }),
       onSkillLearn: (skillId) => {
         this.send({ type: 'ability:learn', skillId });
@@ -114,6 +146,36 @@ class App implements GameBridge {
       onAbilityCast: (skillId) => this.castAbility(skillId, this.profile?.dir ?? 'down'),
       onPartyInvite: (targetName) => {
         this.send({ type: 'party:invite', targetName });
+      },
+      onFriendAdd: (targetName) => {
+        this.send({ type: 'friend:add', targetName });
+      },
+      onFriendRemove: (friendId) => {
+        this.send({ type: 'friend:remove', friendId });
+      },
+      onInspectPlayer: (playerId) => {
+        this.send({ type: 'player:inspect', playerId });
+      },
+      onAdminSetLevel: (level) => {
+        this.send({ type: 'admin:setLevel', level });
+      },
+      onAdminGod: (enabled) => {
+        this.send({ type: 'admin:god', enabled });
+      },
+      onAdminKillAll: () => {
+        this.send({ type: 'admin:killAll' });
+      },
+      onAdminTeleport: (mapId) => {
+        this.send({ type: 'admin:teleport', mapId });
+      },
+      onAdminHeal: () => {
+        this.send({ type: 'admin:heal' });
+      },
+      onAdminResources: () => {
+        this.send({ type: 'admin:resources' });
+      },
+      onKeybindsChanged: (binds) => {
+        this.keybinds = { ...binds };
       },
       onPartyRespond: (fromId, accept) => {
         this.send({ type: 'party:respond', fromId, accept });
@@ -132,7 +194,10 @@ class App implements GameBridge {
     this.ui.updateMusic(this.music.getState());
     // Reloj de la barra de habilidades: enfriamientos y duración de buffs a 10 fps.
     window.setInterval(() => {
-      if (this.profile) this.ui.updateAbilityState(this.getAbilityView());
+      if (this.profile) {
+        this.ui.updateAbilityState(this.getAbilityView());
+        this.ui.updateMinimap();
+      }
     }, 100);
 
     // El primer clic o tecla en la pantalla de registro desbloquea el AudioContext
@@ -216,6 +281,40 @@ class App implements GameBridge {
     this.session = session;
     this.pendingMode = 'join';
     void this.openConnection(session, 'join', data);
+  }
+
+  private handleQuickLogin(account: Session): void {
+    if (this.connecting || this.profile) return;
+    this.connecting = true;
+    void this.music.unlock();
+    const session: Session = { token: account.token, name: account.name, channel: account.channel };
+    this.session = session;
+    this.pendingMode = 'join';
+    void this.openConnection(session, 'join');
+  }
+
+  private logout(): void {
+    if (this.profile) {
+      writeKnownAccount({ token: this.profile.id, name: this.profile.name, channel: this.profile.channel });
+    }
+    const net = this.net;
+    this.net = null;
+    net?.close();
+    clearStoredSession();
+    this.profile = null;
+    this.room = null;
+    this.session = null;
+    this.effects = [];
+    this.cooldowns = {};
+    this.activeSummons.clear();
+    this.party = null;
+    this.dungeonState = null;
+    this.connecting = false;
+    this.reconnectInProgress = false;
+    this.awaitingWelcome = false;
+    this.events.emit(EVENTS.worldReload);
+    this.ui.logoutToJoin();
+    this.music.setZone('menu');
   }
 
   private handleReconnect(): void {
@@ -325,6 +424,7 @@ class App implements GameBridge {
 
       case 'map:changed':
         this.ui.closeModalOnMapChange();
+        this.activeSummons.clear();
         this.room = cloneRoom(message.room);
         this.ui.updateRoom(this.room);
         this.events.emit(EVENTS.worldReload);
@@ -451,22 +551,39 @@ class App implements GameBridge {
         this.ui.showPartyInvite(message.fromId, message.fromName, message.fromRole);
         break;
 
+      case 'friends:updated':
+        this.ui.updateFriends(message.friends);
+        break;
+
+      case 'player:profile':
+        this.ui.showPlayerProfile(message.profile);
+        break;
+
       case 'dungeon:state':
         this.dungeonState = message.state;
         this.ui.updateDungeonState(message.state);
+        this.events.emit(EVENTS.dungeonState, message.state);
         break;
 
       case 'dungeon:result':
         this.dungeonState = null;
+        this.ui.updateDungeonState(null);
+        this.events.emit(EVENTS.dungeonState, null);
         this.ui.showDungeonResult(message.result);
         break;
 
       case 'summon:spawned':
+        if (message.summon.ownerId === this.profile?.id) this.activeSummons.add(message.summon.id);
         this.events.emit(EVENTS.summonSpawned, message.summon);
         break;
 
       case 'summon:removed':
+        this.activeSummons.delete(message.summonId);
         this.events.emit(EVENTS.summonRemoved, message);
+        break;
+
+      case 'summon:moved':
+        this.events.emit(EVENTS.summonMoved, message);
         break;
 
       case 'summon:attacked':
@@ -497,12 +614,15 @@ class App implements GameBridge {
     this.effectsAt = Date.now();
     this.cooldowns = {};
     this.cooldownsAt = Date.now();
+    this.activeSummons.clear();
     this.party = null;
     this.dungeonState = null;
     this.ui.updateParty(null);
     this.ui.updateDungeonState(null);
     this.session = { token: message.profile.id, name: message.profile.name, channel: message.profile.channel };
+    this.keybinds = loadKeybinds(message.profile.role);
     writeStoredSession(this.session);
+    writeKnownAccount(this.session);
     this.ui.enterWorld(message.profile, this.room, message.newCharacter, message.starter);
     this.ui.updateAbilityState(this.getAbilityView());
     this.events.emit(EVENTS.worldReload);
@@ -512,13 +632,21 @@ class App implements GameBridge {
   }
 
   private applyProfile(profile: PlayerProfile): void {
+    const previousLevel = this.profile?.level ?? 0;
+    const previousRole = this.profile?.role;
     this.profile = profile;
+    if (previousRole && previousRole !== profile.role) this.keybinds = loadKeybinds(profile.role);
+    if (Object.keys(this.keybinds).length === 0) this.keybinds = loadKeybinds(profile.role);
     if (this.session) {
       this.session = { token: profile.id, name: profile.name, channel: profile.channel };
       writeStoredSession(this.session);
+      writeKnownAccount(this.session);
     }
     this.ui.updateProfile(profile);
     this.ui.updateAbilityState(this.getAbilityView());
+    if (previousLevel > 0 && profile.level > previousLevel) {
+      this.events.emit(EVENTS.levelUp, { level: profile.level, playerId: profile.id });
+    }
   }
 
   /* ---------------------------------- Habilidades ---------------------------------- */
@@ -544,17 +672,24 @@ class App implements GameBridge {
     if (!profile) return;
     const def = getSkill(skillId);
     if (!def || def.kind !== 'active') return;
+    if (profile.level < def.unlockLevel) {
+      this.ui.toast(`«${def.name}» se desbloquea en el nivel ${def.unlockLevel}.`, 'warn');
+      return;
+    }
     const rank = profile.skills[skillId] ?? 0;
     if (rank < 1) {
-      this.ui.toast(`Aprende «${def.name}» en Habilidades (K) para usar esta ranura.`, 'warn');
+      this.ui.toast(`Aprende «${def.name}» en Habilidades (K) para usar esta habilidad.`, 'warn');
       return;
     }
     const view = this.getAbilityView();
-    if ((view.cooldowns[skillId] ?? 0) > 0) return;
+    const isSummonSkill = def.effects.some((effect) => effect.kind === 'summon');
+    const recalling = isSummonSkill && this.activeSummons.size > 0;
+    if (!recalling && (view.cooldowns[skillId] ?? 0) > 0) return;
     const facing = def.target === 'direction' ? dir : undefined;
     this.profile = { ...profile, dir };
     const sent = this.send({ type: 'ability:cast', skillId, ...(facing ? { dir: facing } : {}) });
     if (!sent) return;
+    if (recalling) return;
     // Respuesta inmediata en la barra; el servidor confirma el enfriamiento real con effects:updated.
     this.cooldowns = { ...view.cooldowns, [skillId]: skillCooldownWithPassives(profile, def, rank) };
     this.cooldownsAt = Date.now();
@@ -596,7 +731,11 @@ class App implements GameBridge {
   sendMove(x: number, y: number, dir: Direction): void {
     if (this.isWorldLocked()) return;
     this.seq += 1;
-    if (this.profile) this.profile.dir = dir;
+    if (this.profile) {
+      this.profile.x = x;
+      this.profile.y = y;
+      this.profile.dir = dir;
+    }
     this.send({ type: 'move', seq: this.seq, x, y, dir });
   }
 
@@ -619,6 +758,20 @@ class App implements GameBridge {
     this.send({ type: 'attack', dir });
   }
 
+  sendSecondaryAttack(dir: Direction): void {
+    if (this.isWorldLocked()) return;
+    this.send({ type: 'attack', dir, secondary: true });
+  }
+
+  inspectPlayer(playerId: string): void {
+    if (!this.net?.isOpen) return;
+    this.send({ type: 'player:inspect', playerId });
+  }
+
+  getSkillKeybinds(): Record<string, string> {
+    return this.keybinds;
+  }
+
   setPrompt(target: InteractTarget | null): void {
     this.ui.setPrompt(target);
   }
@@ -634,7 +787,7 @@ class App implements GameBridge {
       else if (target.npcKind === 'healer') this.send({ type: 'heal:request' });
       else if (target.npcKind === 'shop') this.ui.openShop('shop');
       else if (target.npcKind === 'trainer') this.ui.openTrainer();
-      else if (target.npcKind === 'dungeon') this.ui.openDungeon();
+      else if (target.npcKind === 'dungeon') this.ui.openDungeon(target.dungeonId);
       else this.ui.openShop('forge');
     }
   }

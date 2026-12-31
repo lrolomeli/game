@@ -10,6 +10,8 @@ export interface NpcDef {
   x: number;
   y: number;
   sprite: string;
+  /** Para NPCs de tipo `dungeon`: mazmorra concreta a la que da acceso. */
+  dungeonId?: string;
 }
 
 export interface BerryNodeDef {
@@ -43,10 +45,12 @@ export interface EncounterEntry {
 export interface GameMapDef {
   id: MapId;
   name: string;
-  kind: 'town' | 'route' | 'forest' | 'lake' | 'dungeon';
+  kind: 'town' | 'route' | 'forest' | 'lake' | 'cave' | 'dungeon';
   subtitle: string;
   /** Mapa de mazmorra: no aparece en desbloqueos ni se viaja a él desde el mundo abierto. */
   instanceOnly?: boolean;
+  /** Salvajes amistosos: se mueven por el mapa pero nunca atacan ni persiguen al jugador. */
+  friendlyWilds?: boolean;
   /** Región a la que pertenece (ver content/regions.ts). */
   region: string;
   /** Tema visual/ambiental (ver content/themes.ts). */

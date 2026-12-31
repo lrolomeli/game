@@ -5,11 +5,13 @@ import type {
   Direction,
   DungeonResultSummary,
   DungeonStateSnapshot,
+  FriendInfo,
   Gender,
   InstantEffectKind,
   NodeState,
   PartySnapshot,
   PlayerEffectState,
+  PlayerInspectProfile,
   PlayerProfile,
   PublicPlayer,
   RoleId,
@@ -41,15 +43,21 @@ export type ClientMessage =
     }
   | { type: 'face'; dir: Direction }
   | { type: 'move'; seq: number; x: number; y: number; dir: Direction }
-  | { type: 'attack'; dir: Direction }
+  | { type: 'attack'; dir: Direction; secondary?: boolean }
   | { type: 'wild:capture'; spawnId: string }
   | { type: 'team:equip'; creatureId: string }
   | { type: 'team:unequip'; creatureId: string }
+  | { type: 'creature:revive'; creatureId: string }
   | { type: 'node:collect'; nodeId: string }
   | { type: 'heal:request' }
+  | { type: 'potion:use' }
+  | { type: 'return:useMap' }
   | { type: 'quest:accept'; questId: string }
   | { type: 'quest:claim'; questId: string }
   | { type: 'shop:buyBalls'; quantity: number }
+  | { type: 'shop:buyPotions'; quantity: number }
+  | { type: 'shop:buyMaps'; quantity: number }
+  | { type: 'shop:buyRevives'; quantity: number }
   | { type: 'weapon:upgrade' }
   | { type: 'ability:learn'; skillId: string }
   | { type: 'ability:cast'; skillId: string; dir?: Direction }
@@ -57,7 +65,16 @@ export type ClientMessage =
   | { type: 'party:respond'; fromId: string; accept: boolean }
   | { type: 'party:leave' }
   | { type: 'party:kick'; playerId: string }
-  | { type: 'dungeon:enter'; dungeonId: string };
+  | { type: 'dungeon:enter'; dungeonId: string }
+  | { type: 'friend:add'; targetName: string }
+  | { type: 'friend:remove'; friendId: string }
+  | { type: 'player:inspect'; playerId: string }
+  | { type: 'admin:setLevel'; level: number }
+  | { type: 'admin:god'; enabled: boolean }
+  | { type: 'admin:killAll' }
+  | { type: 'admin:teleport'; mapId: string }
+  | { type: 'admin:heal' }
+  | { type: 'admin:resources' };
 
 /* ----------------------------- Servidor -> Cliente ----------------------------- */
 
@@ -82,6 +99,8 @@ export interface PlayerAttackedMessage {
   playerId: string;
   weapon: WeaponId;
   dir: Direction;
+  /** Segundo ataque principal (área, desbloqueado en nivel 30). */
+  secondary?: boolean;
   hits: AttackHit[];
 }
 
@@ -167,7 +186,14 @@ export type ServerMessage =
   | EffectsUpdatedMessage
   | AbilityCastMessage
   | { type: 'wild:spawned'; wild: WildSpawn }
-  | { type: 'wild:attacked'; spawnId: string; targetId: string }
+  | {
+      type: 'wild:attacked';
+      spawnId: string;
+      targetId: string;
+      ranged?: boolean;
+      projectile?: 'fire' | 'orb' | 'spike';
+      flightMs?: number;
+    }
   | { type: 'wild:updated'; wild: WildSpawn }
   | { type: 'wild:moved'; spawnId: string; x: number; y: number; dir: Direction }
   | { type: 'wild:removed'; spawnId: string; reason: 'fainted' | 'captured' | 'expired' }
@@ -176,8 +202,11 @@ export type ServerMessage =
   | { type: 'party:invited'; fromId: string; fromName: string; fromRole: RoleId }
   | { type: 'dungeon:state'; state: DungeonStateSnapshot }
   | { type: 'dungeon:result'; result: DungeonResultSummary }
+  | { type: 'friends:updated'; friends: FriendInfo[] }
+  | { type: 'player:profile'; profile: PlayerInspectProfile }
   | { type: 'summon:spawned'; summon: SummonSnapshot }
-  | { type: 'summon:removed'; summonId: string; reason: 'expired' | 'run-ended' | 'replaced' }
+  | { type: 'summon:removed'; summonId: string; reason: 'expired' | 'run-ended' | 'replaced' | 'defeated' | 'recalled' }
+  | { type: 'summon:moved'; summonId: string; x: number; y: number }
   | { type: 'summon:attacked'; summonId: string; ownerId: string; hits: AttackHit[] };
 
 /* --------------------------------- Validación --------------------------------- */
@@ -235,7 +264,10 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
 
     case 'attack':
       if (!isDirection(input.dir)) return null;
-      return { type: 'attack', dir: input.dir };
+      if (input.secondary !== undefined && typeof input.secondary !== 'boolean') return null;
+      return input.secondary === true
+        ? { type: 'attack', dir: input.dir, secondary: true }
+        : { type: 'attack', dir: input.dir };
 
     case 'wild:capture':
       if (!isString(input.spawnId, 80)) return null;
@@ -249,12 +281,22 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
       if (!isString(input.creatureId, 80)) return null;
       return { type: 'team:unequip', creatureId: input.creatureId };
 
+    case 'creature:revive':
+      if (!isString(input.creatureId, 80)) return null;
+      return { type: 'creature:revive', creatureId: input.creatureId };
+
     case 'node:collect':
       if (!isString(input.nodeId, 80)) return null;
       return { type: 'node:collect', nodeId: input.nodeId };
 
     case 'heal:request':
       return { type: 'heal:request' };
+
+    case 'potion:use':
+      return { type: 'potion:use' };
+
+    case 'return:useMap':
+      return { type: 'return:useMap' };
 
     case 'quest:accept':
       if (!isString(input.questId, 80)) return null;
@@ -267,6 +309,18 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'shop:buyBalls':
       if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
       return { type: 'shop:buyBalls', quantity: input.quantity };
+
+    case 'shop:buyPotions':
+      if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
+      return { type: 'shop:buyPotions', quantity: input.quantity };
+
+    case 'shop:buyMaps':
+      if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
+      return { type: 'shop:buyMaps', quantity: input.quantity };
+
+    case 'shop:buyRevives':
+      if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
+      return { type: 'shop:buyRevives', quantity: input.quantity };
 
     case 'weapon:upgrade':
       return { type: 'weapon:upgrade' };
@@ -304,6 +358,42 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'dungeon:enter':
       if (!isString(input.dungeonId, 80)) return null;
       return { type: 'dungeon:enter', dungeonId: input.dungeonId };
+
+    case 'friend:add': {
+      if (typeof input.targetName !== 'string' || input.targetName.length > 64) return null;
+      const targetName = input.targetName.trim();
+      if (!targetName) return null;
+      return { type: 'friend:add', targetName };
+    }
+
+    case 'friend:remove':
+      if (!isString(input.friendId, 80)) return null;
+      return { type: 'friend:remove', friendId: input.friendId };
+
+    case 'player:inspect':
+      if (!isString(input.playerId, 80)) return null;
+      return { type: 'player:inspect', playerId: input.playerId };
+
+    case 'admin:setLevel':
+      if (!isInt(input.level) || input.level < 1 || input.level > 255) return null;
+      return { type: 'admin:setLevel', level: input.level };
+
+    case 'admin:god':
+      if (typeof input.enabled !== 'boolean') return null;
+      return { type: 'admin:god', enabled: input.enabled };
+
+    case 'admin:killAll':
+      return { type: 'admin:killAll' };
+
+    case 'admin:teleport':
+      if (!isString(input.mapId, 80)) return null;
+      return { type: 'admin:teleport', mapId: input.mapId };
+
+    case 'admin:heal':
+      return { type: 'admin:heal' };
+
+    case 'admin:resources':
+      return { type: 'admin:resources' };
 
     default:
       return null;

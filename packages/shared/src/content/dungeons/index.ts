@@ -1,10 +1,12 @@
 import type { DungeonDef } from './types';
 import { DEFENSA_VILLA_RAIZ } from './defensa-villa-raiz';
+import { ZONE_DUNGEONS } from './por-mapa';
 
 export type { DungeonBossDef, DungeonDef, DungeonEnemyDef, DungeonWaveDef } from './types';
 
 export const DUNGEONS: Record<string, DungeonDef> = {
   'defensa-villa-raiz': DEFENSA_VILLA_RAIZ,
+  ...Object.fromEntries(ZONE_DUNGEONS.map((dungeon) => [dungeon.id, dungeon])),
 };
 
 export const DUNGEON_IDS: readonly string[] = Object.keys(DUNGEONS);

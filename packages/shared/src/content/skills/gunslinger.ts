@@ -25,8 +25,11 @@ export const GUNSLINGER_SKILLS = [
     target: 'party',
     cooldownByRank: [24_000, 22_000, 20_000],
     color: '#8fdcff',
-    description: 'El grupo se cubre: reduce el daño recibido un 15 / 22 / 30 % durante 6 s.',
-    effects: [{ kind: 'damage_reduction', values: [0.15, 0.22, 0.3], durationMs: 6000 }],
+    description: 'El grupo se cubre: reduce el daño recibido un 15 / 22 / 30 % y gana un escudo de 15 / 25 / 35 durante 6 s.',
+    effects: [
+      { kind: 'damage_reduction', values: [0.15, 0.22, 0.3], durationMs: 6000 },
+      { kind: 'shield', values: [15, 25, 35], durationMs: 6000 },
+    ],
   }),
   activeSkill({
     id: 'municion-bendita',

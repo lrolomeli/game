@@ -71,6 +71,11 @@ function buildRoute(): TileChar[][] {
     { x: 15, y: 14 },
   ];
   for (const f of flowers) decorate(g, f.x, f.y, 'f', ['.']);
+
+  // Camino vertical sur hacia el Bosque de Musgo.
+  rect(g, 19, 13, 2, 11, 'p');
+  // Desvío norte hacia la Costa Ámbar (Ciudad Ámbar).
+  rect(g, 30, 0, 2, 12, 'p');
   return g;
 }
 
@@ -93,10 +98,14 @@ export const RUTA_1_MAP: GameMapDef = {
       { x: 0, y: 13, toMapId: 'villa-raiz', toX: 27, toY: 9, toDir: 'left', requiredLevel: 1 },
       { x: 39, y: 12, toMapId: 'bosque-de-musgo', toX: 3, toY: 12, toDir: 'right', requiredLevel: 2 },
       { x: 39, y: 13, toMapId: 'bosque-de-musgo', toX: 3, toY: 12, toDir: 'right', requiredLevel: 2 },
+      { x: 22, y: 4, toMapId: 'claro-tranquilo', toX: 2, toY: 9, toDir: 'right', requiredLevel: 1 },
+      { x: 19, y: 23, toMapId: 'bosque-de-musgo', toX: 18, toY: 1, toDir: 'up', requiredLevel: 2 },
+      { x: 20, y: 23, toMapId: 'bosque-de-musgo', toX: 18, toY: 1, toDir: 'up', requiredLevel: 2 },
+      { x: 30, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 18, toDir: 'down', requiredLevel: 1 },
+      { x: 31, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 18, toDir: 'down', requiredLevel: 1 },
     ],
-    npcs: [
-      { id: 'explorador', name: 'Explorador Rulo', kind: 'healer', x: 20, y: 11, sprite: 'npc_ranger' },
-    ],
+    // Sin curanderos fuera de Villa Raíz: las pociones y el botín son la única cura.
+    npcs: [],
     nodes: [
       { id: 'baya-1', x: 5, y: 11 },
       { id: 'baya-2', x: 10, y: 14 },
@@ -105,11 +114,11 @@ export const RUTA_1_MAP: GameMapDef = {
       { id: 'baya-5', x: 33, y: 14 },
     ],
     encounterTable: [
-      { speciesId: 'hojaverde', weight: 45, minLevel: 2, maxLevel: 4 },
-      { speciesId: 'charquito', weight: 30, minLevel: 2, maxLevel: 4 },
-      { speciesId: 'brasita', weight: 25, minLevel: 2, maxLevel: 4 },
+      { speciesId: 'hojaverde', weight: 45, minLevel: 2, maxLevel: 6 },
+      { speciesId: 'charquito', weight: 30, minLevel: 2, maxLevel: 6 },
+      { speciesId: 'brasita', weight: 25, minLevel: 2, maxLevel: 6 },
     ],
-    maxWild: 6,
-    spawnIntervalMs: 4000,
-    wildTtlMs: 90_000,
+    maxWild: 10,
+    spawnIntervalMs: 2200,
+    wildTtlMs: 180_000,
 };

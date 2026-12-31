@@ -38,8 +38,11 @@ export const SORCERER_SKILLS = [
     target: 'party',
     cooldownByRank: [24_000, 22_000, 20_000],
     color: '#ff9d4d',
-    description: 'Amplifica el poder del grupo: daño ×1,15 / 1,22 / 1,30 durante 8 s.',
-    effects: [{ kind: 'damage_buff', values: [1.15, 1.22, 1.3], durationMs: 8000 }],
+    description: 'Amplifica el poder del grupo: daño ×1,15 / 1,22 / 1,30 y regenera 2 / 3 / 4 de maná por segundo durante 8 s.',
+    effects: [
+      { kind: 'damage_buff', values: [1.15, 1.22, 1.3], durationMs: 8000 },
+      { kind: 'mana_regen', values: [2, 3, 4], durationMs: 8000 },
+    ],
   }),
   activeSkill({
     id: 'descarga-arcana',

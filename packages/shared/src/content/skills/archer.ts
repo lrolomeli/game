@@ -25,8 +25,11 @@ export const ARCHER_SKILLS = [
     target: 'party',
     cooldownByRank: [24_000, 21_000, 18_000],
     color: '#9be27a',
-    description: 'Una brisa impulsa al grupo: velocidad ×1,20 / 1,28 / 1,35 durante 7 s.',
-    effects: [{ kind: 'haste', values: [1.2, 1.28, 1.35], durationMs: 7000 }],
+    description: 'Una brisa impulsa al grupo: velocidad ×1,20 / 1,28 / 1,35 y +10 / 20 / 30 % de XP durante 7 s.',
+    effects: [
+      { kind: 'haste', values: [1.2, 1.28, 1.35], durationMs: 7000 },
+      { kind: 'xp_bonus', values: [0.1, 0.2, 0.3], durationMs: 7000 },
+    ],
   }),
   activeSkill({
     id: 'marca-de-halcon',

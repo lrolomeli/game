@@ -3,11 +3,40 @@ import { WEAPONS } from './content/weapons';
 import type { CreatureInstance, Direction, Gender, SpeciesId, WeaponId } from './types';
 import { DIRECTIONS } from './types';
 
-export const MAX_TEAM_SIZE = 3;
+export const MAX_TEAM_SIZE = 5;
 export const STARTER_LEVEL = 5;
-export const MAX_CREATURE_LEVEL = 30;
-export const MAX_PLAYER_LEVEL = 10;
+export const MAX_CREATURE_LEVEL = 255;
+export const MAX_PLAYER_LEVEL = 255;
 export const NAME_MAX_LENGTH = 16;
+
+/** Pociones: cura un porcentaje de la vida máxima y se compran en el bazar. */
+/** Segundo ataque principal: golpe en área que desbloquea el héroe al nivel 30. */
+export const SECONDARY_ATTACK_LEVEL = 30;
+export const SECONDARY_ATTACK_COOLDOWN_MS = 0;
+export const SECONDARY_ATTACK_DAMAGE_MULT = 1.15;
+export const SECONDARY_ATTACK_MAX_TARGETS = 6;
+/** Magia ilimitada por ahora; cuando se limite, maxMana será un valor menor. */
+export const MANA_UNLIMITED = 999_999;
+export const SECONDARY_ATTACK_MANA_COST = 15;
+export const ATTACK_SKILL_MAX_RANK = 20;
+
+export const POTION_HEAL_PERCENT = 0.25;
+export const POTION_MIN_HEAL = 20;
+export const MAX_POTIONS = 99;
+export const POTION_PACKS: readonly { quantity: number; cost: number }[] = [
+  { quantity: 1, cost: 30 },
+  { quantity: 5, cost: 130 },
+];
+export const MAX_RETURN_MAPS = 99;
+export const RETURN_MAP_PACKS: readonly { quantity: number; cost: number }[] = [
+  { quantity: 1, cost: 35 },
+  { quantity: 5, cost: 150 },
+];
+export const MAX_REVIVE_ITEMS = 99;
+export const REVIVE_ITEM_PACKS: readonly { quantity: number; cost: number }[] = [
+  { quantity: 1, cost: 180 },
+  { quantity: 5, cost: 800 },
+];
 
 export interface WildStats {
   maxHp: number;
@@ -48,6 +77,7 @@ export function createCreature(
     xp: Math.max(0, options.xp ?? 0),
     teamSlot: options.teamSlot ?? null,
     caughtAt: options.caughtAt ?? Date.now(),
+    fallen: false,
   };
 }
 

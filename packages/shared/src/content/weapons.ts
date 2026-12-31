@@ -46,7 +46,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Tajo amplio en arco. Golpea varias casillas al frente y llega a 2 pasos.',
     kind: 'melee',
     pattern: 'arc',
-    range: 2,
+    range: 3,
     cooldownMs: 430,
     baseDamage: 12,
     maxTargets: 4,
@@ -72,7 +72,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Rayo de luz recto de alcance medio. El arma del Clérigo para castigar y sostener al grupo.',
     kind: 'projectile',
     pattern: 'line',
-    range: 5,
+    range: 8,
     cooldownMs: 560,
     baseDamage: 8,
     maxTargets: 1,
@@ -85,7 +85,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Orbe mágico que estalla al impactar y daña a los salvajes adyacentes.',
     kind: 'projectile',
     pattern: 'splash',
-    range: 4,
+    range: 7,
     cooldownMs: 520,
     baseDamage: 9,
     maxTargets: 4,
@@ -98,7 +98,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Flecha recta de largo alcance. Golpea fuerte al primer salvaje de la línea.',
     kind: 'projectile',
     pattern: 'line',
-    range: 7,
+    range: 10,
     cooldownMs: 650,
     baseDamage: 15,
     maxTargets: 1,
@@ -111,7 +111,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Disparo recto y veloz de alcance medio. Ideal para hostigar sin acercarse.',
     kind: 'projectile',
     pattern: 'line',
-    range: 5,
+    range: 8,
     cooldownMs: 380,
     baseDamage: 9,
     maxTargets: 1,
@@ -124,7 +124,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Abanico de tres estrellas que puede alcanzar hasta a 3 salvajes a la vez.',
     kind: 'projectile',
     pattern: 'cone',
-    range: 4,
+    range: 7,
     cooldownMs: 320,
     baseDamage: 5,
     maxTargets: 3,
@@ -136,15 +136,34 @@ export function getWeapon(id: WeaponId): WeaponDef {
   return WEAPONS[id];
 }
 
-export const MAX_WEAPON_LEVEL = 5;
+export const MAX_WEAPON_LEVEL = 100;
 
-/** Coste para subir del nivel actual al siguiente (clave = nivel actual). */
-export const WEAPON_UPGRADES: Record<number, { coins: number; essences: number }> = {
-  1: { coins: 60, essences: 2 },
-  2: { coins: 140, essences: 4 },
-  3: { coins: 260, essences: 7 },
-  4: { coins: 420, essences: 10 },
-};
+/**
+ * Coste para subir del nivel actual al siguiente (clave = nivel actual).
+ * Los primeros niveles mantienen los precios originales; a partir del 5 el
+ * coste crece de forma progresiva hasta el nivel máximo de forja.
+ */
+export const WEAPON_UPGRADES: Record<number, { coins: number; essences: number }> = (() => {
+  const upgrades: Record<number, { coins: number; essences: number }> = {
+    1: { coins: 60, essences: 2 },
+    2: { coins: 140, essences: 4 },
+    3: { coins: 260, essences: 7 },
+    4: { coins: 420, essences: 10 },
+  };
+  for (let level = 5; level < MAX_WEAPON_LEVEL; level++) {
+    upgrades[level] = {
+      coins: Math.round(420 + 120 * (level - 4) * (1 + 0.18 * (level - 4))),
+      essences: Math.round(10 + 5 * (level - 4) * (1 + 0.12 * (level - 4))),
+    };
+  }
+  return upgrades;
+})();
+
+/** Multiplicador de daño del arma por su nivel de forja (+12 % por nivel). */
+export function weaponUpgradeMultiplier(weaponLevel: number): number {
+  const lv = Math.max(1, Math.min(MAX_WEAPON_LEVEL, Math.floor(weaponLevel)));
+  return 1 + 0.12 * (lv - 1);
+}
 
 /** Paquetes de animabolas que vende el bazar de Villa Raíz. */
 export const BALL_PACKS: readonly { quantity: number; cost: number }[] = [

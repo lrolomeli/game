@@ -9,8 +9,8 @@ function buildLake(): TileChar[][] {
   const g = makeGrid(width, height, '.');
   border(g, 'T');
 
-  // Camino de entrada oeste.
-  rect(g, 0, 12, 37, 2, 'p');
+  // Camino de entrada oeste y salida este hacia las cavernas.
+  rect(g, 0, 12, 40, 2, 'p');
 
   // Lago: orilla de arena, agua, dos puentes de madera.
   rect(g, 12, 14, 18, 9, 's');
@@ -65,6 +65,9 @@ function buildLake(): TileChar[][] {
     { x: 33, y: 22 },
   ];
   for (const f of flowers) decorate(g, f.x, f.y, 'f', ['.']);
+
+  // Pasillo vertical que cruza el mapa de norte a sur (Bosque ↔ Caverna).
+  rect(g, 7, 0, 2, 24, 'p');
   return g;
 }
 
@@ -85,9 +88,14 @@ export const LAGO_ESPEJO_MAP: GameMapDef = {
     exits: [
       { x: 0, y: 12, toMapId: 'bosque-de-musgo', toX: 35, toY: 12, toDir: 'left', requiredLevel: 1 },
       { x: 0, y: 13, toMapId: 'bosque-de-musgo', toX: 35, toY: 12, toDir: 'left', requiredLevel: 1 },
+      { x: 39, y: 12, toMapId: 'caverna-de-musgo', toX: 2, toY: 10, toDir: 'right', requiredLevel: 4 },
+      { x: 39, y: 13, toMapId: 'corazon-del-abismo', toX: 2, toY: 13, toDir: 'right', requiredLevel: 25 },
+      { x: 7, y: 0, toMapId: 'bosque-de-musgo', toX: 7, toY: 22, toDir: 'down', requiredLevel: 1 },
+      { x: 8, y: 0, toMapId: 'bosque-de-musgo', toX: 7, toY: 22, toDir: 'down', requiredLevel: 1 },
+      { x: 7, y: 23, toMapId: 'caverna-de-musgo', toX: 3, toY: 1, toDir: 'down', requiredLevel: 4 },
+      { x: 8, y: 23, toMapId: 'caverna-de-musgo', toX: 3, toY: 1, toDir: 'down', requiredLevel: 4 },
     ],
     npcs: [
-      { id: 'ermitano', name: 'Ermitaño Mateo', kind: 'healer', x: 9, y: 11, sprite: 'npc_hermit' },
       { id: 'forja-lago', name: 'Forjador Bruno', kind: 'forge', x: 15, y: 11, sprite: 'npc_smith_lake' },
     ],
     nodes: [
@@ -98,12 +106,12 @@ export const LAGO_ESPEJO_MAP: GameMapDef = {
       { id: 'baya-l5', x: 34, y: 15 },
     ],
     encounterTable: [
-      { speciesId: 'burbujin', weight: 40, minLevel: 8, maxLevel: 11 },
-      { speciesId: 'chispin', weight: 35, minLevel: 8, maxLevel: 11 },
-      { speciesId: 'brasita', weight: 15, minLevel: 8, maxLevel: 11 },
-      { speciesId: 'charquito', weight: 10, minLevel: 8, maxLevel: 11 },
+      { speciesId: 'burbujin', weight: 40, minLevel: 8, maxLevel: 14 },
+      { speciesId: 'chispin', weight: 35, minLevel: 8, maxLevel: 14 },
+      { speciesId: 'brasita', weight: 15, minLevel: 8, maxLevel: 14 },
+      { speciesId: 'charquito', weight: 10, minLevel: 8, maxLevel: 14 },
     ],
-    maxWild: 7,
-    spawnIntervalMs: 5000,
-    wildTtlMs: 90_000,
+    maxWild: 14,
+    spawnIntervalMs: 1800,
+    wildTtlMs: 180_000,
 };

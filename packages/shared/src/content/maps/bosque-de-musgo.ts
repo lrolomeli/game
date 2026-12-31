@@ -61,6 +61,12 @@ function buildForest(): TileChar[][] {
     { x: 32, y: 22 },
   ];
   for (const f of flowers) decorate(g, f.x, f.y, 'f', ['.', 'm']);
+
+  // Caminos verticales: norte a Ruta 1 y sur a Lago Espejo.
+  rect(g, 17, 0, 2, 4, 'p');
+  rect(g, 7, 13, 2, 11, 'p');
+  // Atajo oeste hacia el Claro Tranquilo.
+  rect(g, 0, 14, 3, 1, 'p');
   return g;
 }
 
@@ -83,9 +89,13 @@ export const BOSQUE_DE_MUSGO_MAP: GameMapDef = {
       { x: 0, y: 13, toMapId: 'ruta-1', toX: 36, toY: 12, toDir: 'left', requiredLevel: 1 },
       { x: 37, y: 12, toMapId: 'lago-espejo', toX: 3, toY: 12, toDir: 'right', requiredLevel: 3 },
       { x: 37, y: 13, toMapId: 'lago-espejo', toX: 3, toY: 12, toDir: 'right', requiredLevel: 3 },
+      { x: 17, y: 0, toMapId: 'ruta-1', toX: 20, toY: 22, toDir: 'down', requiredLevel: 1 },
+      { x: 18, y: 0, toMapId: 'ruta-1', toX: 20, toY: 22, toDir: 'down', requiredLevel: 1 },
+      { x: 7, y: 23, toMapId: 'lago-espejo', toX: 8, toY: 1, toDir: 'down', requiredLevel: 3 },
+      { x: 8, y: 23, toMapId: 'lago-espejo', toX: 8, toY: 1, toDir: 'down', requiredLevel: 3 },
+      { x: 0, y: 14, toMapId: 'claro-tranquilo', toX: 30, toY: 9, toDir: 'right', requiredLevel: 1 },
     ],
     npcs: [
-      { id: 'guardabosques', name: 'Guardabosques Nima', kind: 'healer', x: 9, y: 11, sprite: 'npc_ranger' },
       { id: 'forja-bosque', name: 'Forjadora Mirta', kind: 'forge', x: 14, y: 11, sprite: 'npc_smith_moss' },
     ],
     nodes: [
@@ -96,12 +106,12 @@ export const BOSQUE_DE_MUSGO_MAP: GameMapDef = {
       { id: 'baya-b5', x: 33, y: 10 },
     ],
     encounterTable: [
-      { speciesId: 'musgolin', weight: 40, minLevel: 5, maxLevel: 7 },
-      { speciesId: 'espinillo', weight: 35, minLevel: 5, maxLevel: 7 },
-      { speciesId: 'hojaverde', weight: 15, minLevel: 5, maxLevel: 7 },
-      { speciesId: 'charquito', weight: 10, minLevel: 5, maxLevel: 7 },
+      { speciesId: 'musgolin', weight: 40, minLevel: 5, maxLevel: 10 },
+      { speciesId: 'espinillo', weight: 35, minLevel: 5, maxLevel: 10 },
+      { speciesId: 'hojaverde', weight: 15, minLevel: 5, maxLevel: 10 },
+      { speciesId: 'charquito', weight: 10, minLevel: 5, maxLevel: 10 },
     ],
-    maxWild: 6,
-    spawnIntervalMs: 4500,
-    wildTtlMs: 90_000,
+    maxWild: 12,
+    spawnIntervalMs: 2000,
+    wildTtlMs: 180_000,
 };

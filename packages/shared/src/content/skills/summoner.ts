@@ -23,10 +23,13 @@ export const SUMMONER_SKILLS = [
     unlockLevel: 2,
     hotbarSlot: 2,
     target: 'self',
-    cooldownByRank: [22_000, 20_000, 18_000],
+    maxRank: 5,
+    cooldownByRank: [22_000, 20_000, 18_000, 16_000, 14_000],
+    manaCostByRank: [20, 35, 50, 65, 80],
     color: '#a8e6ff',
-    description: 'Invoca un espíritu animal que ataca a tus enemigos durante 15 s (poder ×1 / 1,35 / 1,7).',
-    effects: [{ kind: 'summon', values: [1, 1.35, 1.7], durationMs: 15_000 }],
+    description:
+      'Invoca a todas las criaturas vivas de tu equipo (hasta 5) durante 18 s; se mueven y atacan solas. Pulsa la misma tecla otra vez para guardarlas si siguen vivas. Las criaturas invocadas luchan a tu nivel, su daño escala con tu arma y su forja, e interceptan los proyectiles enemigos para protegerte. Si una criatura cae, no podrá volver a invocarse hasta que la revivas con un objeto o con el curandero de una ciudad. El rango aumenta su poder (×1–2,1) y el coste de maná (20–80).',
+    effects: [{ kind: 'summon', values: [1, 1.2, 1.45, 1.75, 2.1], durationMs: 18_000 }],
   }),
   activeSkill({
     id: 'vinculo-salvaje',
@@ -38,8 +41,11 @@ export const SUMMONER_SKILLS = [
     target: 'party',
     cooldownByRank: [22_000, 20_000, 18_000],
     color: '#8ef08a',
-    description: 'El grupo comparte energía vital: regenera 3 / 4 / 5 HP por segundo durante 5 s.',
-    effects: [{ kind: 'heal_over_time', values: [3, 4, 5], durationMs: 5000 }],
+    description: 'El grupo comparte energía vital: regenera 3 / 4 / 5 HP por segundo y gana +10 / 20 / 30 % de XP durante 5 s.',
+    effects: [
+      { kind: 'heal_over_time', values: [3, 4, 5], durationMs: 5000 },
+      { kind: 'xp_bonus', values: [0.1, 0.2, 0.3], durationMs: 5000 },
+    ],
   }),
   activeSkill({
     id: 'espiritu-guardian',

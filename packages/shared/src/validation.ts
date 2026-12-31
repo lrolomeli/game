@@ -9,16 +9,18 @@ import { THEMES } from './content/themes';
 import { TILE_BY_CHAR } from './content/tiles';
 import { ROLE_WEAPON_IDS, WEAPONS, WEAPON_IDS } from './content/weapons';
 import { SPECIES_LIST } from './content/creatures';
-import { MAX_PLAYER_LEVEL } from './rules';
+import { MAX_CREATURE_LEVEL, MAX_PLAYER_LEVEL } from './rules';
 import type { SkillDef, SkillEffectKind, SpecialAttackPattern } from './types';
 
 
 const ACTIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'haste',
   'heal_over_time',
+  'mana_regen',
   'damage_buff',
   'shield',
   'damage_reduction',
+  'xp_bonus',
 ];
 const PASSIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'max_hp',
@@ -28,7 +30,7 @@ const PASSIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'healing_received',
 ];
 const DIRECTION_PATTERNS: readonly SpecialAttackPattern[] = ['front1', 'line1', 'line_pierce4', 'splash_line', 'cone4'];
-const AREA_PATTERNS: readonly SpecialAttackPattern[] = ['around1', 'around2'];
+const AREA_PATTERNS: readonly SpecialAttackPattern[] = ['around1', 'around2', 'around3', 'vision'];
 
 function duplicates(ids: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -94,7 +96,15 @@ export function validateContent(): string[] {
   for (const id of duplicates(SKILLS.map((s) => s.id))) err(`Habilidad duplicada: ${id}`);
   for (const def of UNIVERSAL_SKILLS) {
     if (def.classId !== 'universal') err(`Habilidad universal ${def.id}: classId inválido.`);
-    if (def.hotbarSlot !== 0) err(`Habilidad universal ${def.id}: debe ocupar la ranura 0 (tecla 1).`);
+    if (def.kind === 'active' && def.hotbarSlot !== 0 && !(def.hotbarSlot === null && def.hotkey)) {
+      err(`Habilidad universal ${def.id}: debe ocupar la ranura 0 (tecla 1) o tener una tecla especial.`);
+    }
+    if (def.kind === 'passive') {
+      if (def.hotbarSlot !== null) err(`Habilidad universal ${def.id}: una maestría pasiva no ocupa ranura.`);
+      if (!def.effects.every((e) => PASSIVE_EFFECT_KINDS.includes(e.kind))) {
+        err(`Habilidad universal ${def.id}: maestría con efecto no pasivo.`);
+      }
+    }
   }
   for (const def of SKILLS) {
     const isUniversal = def.classId === 'universal';
@@ -105,12 +115,19 @@ export function validateContent(): string[] {
     if (def.maxRank < 1) err(`Habilidad ${def.id}: rango máximo inválido.`);
     if (def.effects.length === 0) err(`Habilidad ${def.id}: no declara efectos.`);
     if (def.kind === 'active') {
-      if (def.hotbarSlot === null || def.hotbarSlot < 0 || def.hotbarSlot > 4) {
+      if (def.hotbarSlot === null) {
+        if (!def.hotkey) err(`Habilidad ${def.id}: activa sin ranura necesita una tecla especial.`);
+      } else if (def.hotbarSlot < 0 || def.hotbarSlot > 4) {
         err(`Habilidad ${def.id}: las activas necesitan una ranura 0..4.`);
       }
-      if (!(def.cooldownMs > 0)) err(`Habilidad ${def.id}: las activas necesitan enfriamiento.`);
+      if (!(def.cooldownMs > 0) && !(def.manaCost && def.manaCost > 0) && !def.hotkey) {
+        err(`Habilidad ${def.id}: las activas necesitan enfriamiento o maná.`);
+      }
       if (def.cooldownByRank && def.cooldownByRank.length !== def.maxRank) {
         err(`Habilidad ${def.id}: cooldownByRank debe tener un valor por rango.`);
+      }
+      if (def.manaCostByRank && def.manaCostByRank.length !== def.maxRank) {
+        err(`Habilidad ${def.id}: manaCostByRank debe tener un valor por rango.`);
       }
       if (!def.effects.some((e) => ACTIVE_EFFECT_KINDS.includes(e.kind) || !PASSIVE_EFFECT_KINDS.includes(e.kind))) {
         err(`Habilidad ${def.id}: activa sin efecto activo.`);
@@ -176,7 +193,7 @@ export function validateContent(): string[] {
     if (passiveLevels.join(',') !== '4,7') err(`Rol ${roleId}: las pasivas se abren en niveles 4 y 7.`);
     const ownSlots = actives.map((s) => s.hotbarSlot).sort((a, b) => (a ?? -1) - (b ?? -1));
     if (ownSlots.join(',') !== '1,2,3,4') err(`Rol ${roleId}: las activas propias deben ocupar las ranuras 1..4.`);
-    const hotbar = skillsForRole(roleId).filter((s) => s.kind === 'active');
+    const hotbar = skillsForRole(roleId).filter((s) => s.kind === 'active' && s.hotbarSlot !== null);
     const slots = new Set(hotbar.map((s) => s.hotbarSlot));
     if (hotbar.length !== 5 || slots.size !== 5 || [...slots].some((s) => s === null || s < 0 || s > 4)) {
       err(`Rol ${roleId}: la barra de acción debe tener 5 habilidades activas en ranuras 0..4.`);
@@ -325,7 +342,7 @@ export function validateContent(): string[] {
       err(`Mazmorra ${id}: recommendedParty fuera de rango.`);
     }
     if (def.requiredLevel < 1 || def.requiredLevel > MAX_PLAYER_LEVEL) err(`Mazmorra ${id}: nivel requerido inválido.`);
-    if (def.enemyLevel < 1 || def.enemyLevel > 30) err(`Mazmorra ${id}: nivel de enemigos inválido.`);
+    if (def.enemyLevel < 1 || def.enemyLevel > MAX_CREATURE_LEVEL) err(`Mazmorra ${id}: nivel de enemigos inválido.`);
     if (def.waves.length === 0) err(`Mazmorra ${id}: sin oleadas.`);
     for (const wave of def.waves) {
       if (wave.enemies.length === 0) err(`Mazmorra ${id}: oleada vacía.`);

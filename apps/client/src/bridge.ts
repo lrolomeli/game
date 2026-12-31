@@ -4,7 +4,7 @@ import type { NpcKind } from '@game/shared';
 export type InteractTarget =
   | { kind: 'wild'; id: string; label: string }
   | { kind: 'node'; id: string; label: string }
-  | { kind: 'npc'; id: string; npcKind: NpcKind; label: string }
+  | { kind: 'npc'; id: string; npcKind: NpcKind; label: string; dungeonId?: string }
   | { kind: 'info'; label: string };
 
 /**
@@ -18,6 +18,12 @@ export interface GameBridge {
   sendMove(x: number, y: number, dir: Direction): void;
   sendFace(dir: Direction): void;
   sendAttack(dir: Direction): void;
+  /** Segundo ataque principal en área (desbloqueado en nivel 30). */
+  sendSecondaryAttack(dir: Direction): void;
+  /** Pide la reseña de otro jugador (doble clic sobre su personaje). */
+  inspectPlayer(playerId: string): void;
+  /** Atajos de teclado personalizados para habilidades activas. */
+  getSkillKeybinds(): Record<string, string>;
   /** Lanza una habilidad activa del héroe en la dirección indicada (si la usa). */
   castAbility(skillId: string, dir: Direction): void;
   /** Multiplicador de velocidad de paso actual (Paso Veloz, Danza de Sombras…). */
@@ -46,9 +52,11 @@ export const EVENTS = {
   captureResult: 'world:capture-result',
   summonSpawned: 'world:summon-spawned',
   summonRemoved: 'world:summon-removed',
+  summonMoved: 'world:summon-moved',
   summonAttacked: 'world:summon-attacked',
   dungeonState: 'world:dungeon-state',
   dungeonResult: 'world:dungeon-result',
+  levelUp: 'world:level-up',
   partyUpdated: 'world:party-updated',
   partyInvited: 'world:party-invited',
   openBackpack: 'ui:open-backpack',

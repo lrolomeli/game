@@ -13,6 +13,19 @@ export interface DungeonBossDef {
   speciesId: SpeciesId;
   name: string;
   level: number;
+  /** Multiplicador de vida extra del jefe sobre el escalado de la mazmorra. */
+  hpMultiplier?: number;
+  /** Multiplicador de daño extra del jefe. */
+  damageMultiplier?: number;
+  /** Intervalo y potencia del pulso de área del jefe. */
+  pulseIntervalMs?: number;
+  pulseMultiplier?: number;
+  /** Al bajar de esta fracción de vida (0..1) el jefe se enfurece y llama refuerzos. */
+  enrageAt?: number;
+  enrageAdds?: DungeonEnemyDef[];
+  /** Refuerzos periódicos que invoca el jefe durante el combate. */
+  summonIntervalMs?: number;
+  summonAdds?: DungeonEnemyDef[];
 }
 
 /**
@@ -36,6 +49,8 @@ export interface DungeonDef {
   altar: { x: number; y: number; maxHp: number };
   waves: DungeonWaveDef[];
   boss: DungeonBossDef;
+  /** Algunos niveles finales tienen dos jefes distintos a la vez. */
+  bosses?: DungeonBossDef[];
   startDelayMs: number;
   waveDelayMs: number;
   timeLimitMs: number;

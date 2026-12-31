@@ -38,8 +38,11 @@ export const WARRIOR_SKILLS = [
     target: 'party',
     cooldownByRank: [22_000, 20_000, 18_000],
     color: '#ffd166',
-    description: 'Tu grito enardece a todo el grupo: daño de arma y habilidades ×1,15 / 1,20 / 1,25 durante 8 s.',
-    effects: [{ kind: 'damage_buff', values: [1.15, 1.2, 1.25], durationMs: 8000 }],
+    description: 'Tu grito enardece y protege al grupo: daño ×1,15 / 1,20 / 1,25 y reduce el daño recibido un 8 / 12 / 16 % durante 8 s.',
+    effects: [
+      { kind: 'damage_buff', values: [1.15, 1.2, 1.25], durationMs: 8000 },
+      { kind: 'damage_reduction', values: [0.08, 0.12, 0.16], durationMs: 8000 },
+    ],
   }),
   activeSkill({
     id: 'muro-de-escudos',
@@ -48,11 +51,14 @@ export const WARRIOR_SKILLS = [
     short: 'ME',
     unlockLevel: 5,
     hotbarSlot: 4,
-    target: 'party',
+    target: 'self',
     cooldownByRank: [24_000, 22_000, 20_000],
     color: '#8fdcff',
-    description: 'Alza escudos alrededor del grupo: reduce el daño recibido un 20 / 30 / 40 % durante 6 s.',
-    effects: [{ kind: 'damage_reduction', values: [0.2, 0.3, 0.4], durationMs: 6000 }],
+    description: 'Muro personal del tanque: reduce tu daño recibido un 20 / 30 / 40 % y regenera 4 / 6 / 8 HP por segundo durante 6 s.',
+    effects: [
+      { kind: 'damage_reduction', values: [0.2, 0.3, 0.4], durationMs: 6000 },
+      { kind: 'heal_over_time', values: [4, 6, 8], durationMs: 6000 },
+    ],
   }),
   passiveSkill({
     id: 'veterano',

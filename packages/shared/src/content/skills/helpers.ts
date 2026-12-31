@@ -6,9 +6,13 @@ export interface ActiveSkillInput {
   name: string;
   short: string;
   unlockLevel: number;
-  hotbarSlot: number;
+  hotbarSlot: number | null;
   target: SkillTarget;
-  cooldownByRank: [number, number, number];
+  cooldownByRank?: number[];
+  cooldownMs?: number;
+  hotkey?: string;
+  manaCost?: number;
+  manaCostByRank?: number[];
   description: string;
   color: string;
   effects: SkillEffectDef[];
@@ -37,9 +41,12 @@ export function activeSkill(def: ActiveSkillInput): SkillDef {
     kind: 'active',
     unlockLevel: def.unlockLevel,
     maxRank: def.maxRank ?? 3,
-    cooldownMs: def.cooldownByRank[0],
-    cooldownByRank: def.cooldownByRank,
+    cooldownMs: def.cooldownByRank?.[0] ?? def.cooldownMs ?? 0,
+    ...(def.cooldownByRank ? { cooldownByRank: def.cooldownByRank } : {}),
     hotbarSlot: def.hotbarSlot,
+    ...(def.hotkey ? { hotkey: def.hotkey } : {}),
+    ...(def.manaCost !== undefined ? { manaCost: def.manaCost } : {}),
+    ...(def.manaCostByRank ? { manaCostByRank: def.manaCostByRank } : {}),
     target: def.target,
     description: def.description,
     color: def.color,

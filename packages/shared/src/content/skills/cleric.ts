@@ -25,8 +25,11 @@ export const CLERIC_SKILLS = [
     target: 'party',
     cooldownByRank: [22_000, 20_000, 18_000],
     color: '#8ef08a',
-    description: 'Bendice al grupo: regenera 3 / 4 / 5 HP por segundo durante 5 s a todos los miembros en la sala.',
-    effects: [{ kind: 'heal_over_time', values: [3, 4, 5], durationMs: 5000 }],
+    description: 'Bendice al grupo: regenera 3 / 4 / 5 HP por segundo y 3 / 4 / 5 de maná por segundo durante 5 s.',
+    effects: [
+      { kind: 'heal_over_time', values: [3, 4, 5], durationMs: 5000 },
+      { kind: 'mana_regen', values: [3, 4, 5], durationMs: 5000 },
+    ],
   }),
   activeSkill({
     id: 'egida',

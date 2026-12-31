@@ -1,7 +1,7 @@
 import { SPECIES } from '../content/creatures';
 import { exitAt, isWalkable, type GameMapDef } from '../content/maps';
-import { WEAPONS } from '../content/weapons';
-import { clamp, type WildStats } from '../rules';
+import { WEAPONS, weaponUpgradeMultiplier } from '../content/weapons';
+import { clamp, SECONDARY_ATTACK_MAX_TARGETS, type WildStats } from '../rules';
 import { playerDamageMultiplier } from './progression';
 import type { Direction, SpecialAttackPattern, SpeciesId, TilePos, WeaponId } from '../types';
 
@@ -50,22 +50,11 @@ export function weaponTargetIds(
   };
 
   if (weapon.pattern === 'arc') {
-    const offsets: Array<[number, number]> =
-      weapon.range >= 2
-        ? [
-            [1, -1],
-            [1, 0],
-            [1, 1],
-            [2, 0],
-          ]
-        : [
-            [1, -1],
-            [1, 0],
-            [1, 1],
-          ];
-    for (const [forward, side] of offsets) {
-      const tile = offsetTile(origin, dir, forward, side);
-      add(wildAt(wilds, tile.x, tile.y));
+    for (let forward = 1; forward <= weapon.range; forward++) {
+      for (const side of [-1, 0, 1]) {
+        const tile = offsetTile(origin, dir, forward, side);
+        add(wildAt(wilds, tile.x, tile.y));
+      }
     }
     return targets;
   }
@@ -128,6 +117,20 @@ export function weaponTargetIds(
   return targets;
 }
 
+/**
+ * Objetivos del segundo ataque principal (nivel 30+): golpe en área alrededor
+ * del héroe que puede dañar a varios animales a la vez.
+ */
+export function secondaryAttackTargetIds(
+  origin: TilePos,
+  dir: Direction,
+  map: GameMapDef,
+  wilds: ReadonlyArray<TargetableWild>,
+  maxTargets = SECONDARY_ATTACK_MAX_TARGETS,
+): string[] {
+  return specialAttackTargets('around2', origin, dir, map, wilds, maxTargets);
+}
+
 /** Daño de un ataque del personaje: arma + nivel de arma + nivel de personaje. */
 export function rollWeaponDamage(
   weaponId: WeaponId,
@@ -136,7 +139,7 @@ export function rollWeaponDamage(
   rng: () => number = Math.random,
 ): number {
   const weapon = WEAPONS[weaponId];
-  const upgrade = 1 + 0.12 * (Math.max(1, Math.min(5, weaponLevel)) - 1);
+  const upgrade = weaponUpgradeMultiplier(weaponLevel);
   const variance = 0.9 + 0.2 * rng();
   return Math.max(1, Math.round(weapon.baseDamage * upgrade * playerDamageMultiplier(playerLevel) * variance));
 }
@@ -182,6 +185,29 @@ export function wildAttackDamage(
   return Math.max(1, Math.round(raw * mult));
 }
 
+/** Nivel mínimo a partir del cual los salvajes atacan a distancia. */
+export const WILD_RANGED_MIN_LEVEL = 12;
+
+/** Alcance de ataque a distancia según el nivel del salvaje (0 = solo cuerpo a cuerpo). */
+export function wildRangedAttackRange(level: number): number {
+  const lv = Math.max(1, Math.floor(level));
+  if (lv < WILD_RANGED_MIN_LEVEL) return 0;
+  return Math.min(7, 3 + Math.floor((lv - WILD_RANGED_MIN_LEVEL) / 60));
+}
+
+/** Velocidad del proyectil: cuanto más alto el nivel, menos tarda en llegar. */
+export function wildProjectileFlightMs(level: number): number {
+  return Math.max(100, Math.round(650 - Math.max(1, Math.floor(level)) * 2));
+}
+
+/** Tipo de proyectil según la especie del salvaje. */
+export function wildProjectileKind(speciesId: SpeciesId): 'fire' | 'orb' | 'spike' {
+  const type = SPECIES[speciesId].type;
+  if (type === 'fire') return 'fire';
+  if (type === 'water') return 'orb';
+  return 'spike';
+}
+
 export function canCaptureWild(hp: number, maxHp: number): boolean {
   return maxHp > 0 && hp > 0 && hp / maxHp <= CAPTURE_HP_THRESHOLD;
 }
@@ -223,6 +249,8 @@ export function rollFieldCapture(
 const SPECIAL_RANGES: Record<SpecialAttackPattern, number> = {
   around1: 1,
   around2: 2,
+  around3: 3,
+  vision: 10,
   front1: 1,
   line1: 8,
   line_pierce4: 10,
@@ -249,17 +277,25 @@ export function specialAttackTargets(
     if (wild && !targets.includes(wild.id) && targets.length < maxTargets) targets.push(wild.id);
   };
 
-  if (pattern === 'around1' || pattern === 'around2') {
+  if (
+    pattern === 'around1' ||
+    pattern === 'around2' ||
+    pattern === 'around3' ||
+    pattern === 'vision'
+  ) {
     const radius = SPECIAL_RANGES[pattern];
     const nearby = wilds
       .filter((wild) => {
-        const dist = Math.abs(wild.x - origin.x) + Math.abs(wild.y - origin.y);
+        const dx = Math.abs(wild.x - origin.x);
+        const dy = Math.abs(wild.y - origin.y);
+        const dist = pattern === 'vision' ? Math.max(dx, dy) : dx + dy;
         return dist >= 1 && dist <= radius;
       })
-      .sort(
-        (a, b) =>
-          Math.abs(a.x - origin.x) + Math.abs(a.y - origin.y) - (Math.abs(b.x - origin.x) + Math.abs(b.y - origin.y)),
-      );
+      .sort((a, b) => {
+        const da = Math.max(Math.abs(a.x - origin.x), Math.abs(a.y - origin.y));
+        const db = Math.max(Math.abs(b.x - origin.x), Math.abs(b.y - origin.y));
+        return da - db;
+      });
     for (const wild of nearby) add(wild);
     return targets;
   }

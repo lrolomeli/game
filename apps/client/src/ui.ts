@@ -9,8 +9,12 @@ import {
   ROLE_SKILLS,
   roleWeapon,
   MAPS,
+  MANA_UNLIMITED,
   MAX_TEAM_SIZE,
   MAX_WEAPON_LEVEL,
+  POTION_PACKS,
+  RETURN_MAP_PACKS,
+  REVIVE_ITEM_PACKS,
   QUESTS,
   ROLE_LABEL,
   SPECIES,
@@ -26,17 +30,21 @@ import {
   getMap,
   getQuest,
   getSkill,
+  getTheme,
   nextUnlockHint,
   passiveTotals,
   questBoard,
   playerXpToNext,
   skillCooldownMs,
   skillEffectsText,
+  skillManaCost,
   spentSkillPoints,
   xpToNext,
   type CreatureInstance,
+  type FriendInfo,
   type Gender,
   type PlayerEffectState,
+  type PlayerInspectProfile,
   type PlayerProfile,
   type QuestDef,
   type RoleId,
@@ -50,6 +58,7 @@ import {
 } from '@game/shared';
 import type { MusicState } from './audio';
 import type { InteractTarget } from './bridge';
+import { loadKeybinds, normalizeKeybindKey, saveKeybinds } from './keybinds';
 
 export interface JoinData {
   name: string;
@@ -65,6 +74,8 @@ export interface JoinData {
 
 export interface UIActions {
   onJoin: (data: JoinData) => void;
+  onQuickLogin: (account: { token: string; name: string; channel: number }) => void;
+  onLogout: () => void;
   onReconnect: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
@@ -72,7 +83,13 @@ export interface UIActions {
   onQuestClaim: (questId: string) => void;
   onTeamEquip: (creatureId: string) => void;
   onTeamUnequip: (creatureId: string) => void;
+  onReviveCreature: (creatureId: string) => void;
   onBuyBalls: (quantity: number) => void;
+  onBuyPotions: (quantity: number) => void;
+  onBuyMaps: (quantity: number) => void;
+  onBuyRevives: (quantity: number) => void;
+  onUsePotion: () => void;
+  onUseReturnMap: () => void;
   onUpgradeWeapon: () => void;
   onSkillLearn: (skillId: string) => void;
   onAbilityCast: (skillId: string) => void;
@@ -80,7 +97,17 @@ export interface UIActions {
   onPartyRespond: (fromId: string, accept: boolean) => void;
   onPartyLeave: () => void;
   onPartyKick: (playerId: string) => void;
+  onFriendAdd: (targetName: string) => void;
+  onFriendRemove: (friendId: string) => void;
+  onInspectPlayer: (playerId: string) => void;
+  onAdminSetLevel: (level: number) => void;
+  onAdminGod: (enabled: boolean) => void;
+  onAdminKillAll: () => void;
+  onAdminTeleport: (mapId: string) => void;
+  onAdminHeal: () => void;
+  onAdminResources: () => void;
   onDungeonEnter: (dungeonId: string) => void;
+  onKeybindsChanged: (binds: Record<string, string>) => void;
 }
 
 /** Estado que la app empuja a la cabina para pintar la barra de habilidades. */
@@ -89,11 +116,27 @@ export interface AbilityStateView {
   cooldowns: Record<string, number>;
 }
 
-type ModalKind = 'none' | 'reveal' | 'board' | 'backpack' | 'shop' | 'diary' | 'skills' | 'party' | 'trainer' | 'dungeon' | 'result';
+type ModalKind =
+  | 'none'
+  | 'reveal'
+  | 'board'
+  | 'backpack'
+  | 'shop'
+  | 'diary'
+  | 'skills'
+  | 'party'
+  | 'trainer'
+  | 'dungeon'
+  | 'result'
+  | 'worldmap'
+  | 'friends'
+  | 'profile'
+  | 'admin';
 
 const LAST_NAME_KEY = 'raiz-name';
 const LAST_CHANNEL_KEY = 'raiz-channel';
 const SESSION_KEY = 'raiz-session';
+const KNOWN_ACCOUNT_KEY = 'raiz-known-account';
 
 function escapeHtml(value: string): string {
   return value
@@ -208,12 +251,18 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
     <div class="char-resources">
       <span class="wallet-item" title="Monedas"><span class="coin" aria-hidden="true"></span><span id="money-text">0</span></span>
       <span class="wallet-item" title="Animabolas"><span class="ball-icon" aria-hidden="true"></span><span id="balls-text">12</span></span>
+      <button type="button" class="wallet-item potion-item" id="use-potion-btn" title="Usar poción (H)"><span class="potion-icon" aria-hidden="true">+</span><span id="potion-text">0</span></button>
       <span class="wallet-item" title="Esencias de caza"><span class="essence-icon" aria-hidden="true">✦</span><span id="essence-text">0</span></span>
+      <span class="wallet-item" title="Magia"><span class="mana-icon" aria-hidden="true">M</span><span id="mana-text">∞</span></span>
     </div>
   </section>
   <div class="top-actions">
+    <button type="button" id="open-friends-btn" class="btn diary-btn" title="Abrir lista de amigos (F)"><span id="friends-label">Amigos</span><kbd>F</kbd></button>
+    <button type="button" id="open-worldmap-btn" class="btn diary-btn" title="Abrir mapa del mundo (G)"><span>Mapa</span><kbd>G</kbd></button>
     <button type="button" id="open-skills-btn" class="btn diary-btn skills-btn" title="Abrir habilidades (K)"><span id="skills-label">Habilidades</span><span id="skills-badge" class="btn-badge hidden">1</span><kbd>K</kbd></button>
     <button type="button" id="open-diary-btn" class="btn diary-btn" title="Abrir diario de misiones (Q)"><span id="diary-label">Misiones (0)</span><kbd>Q</kbd></button>
+    <button type="button" id="open-admin-btn" class="btn small admin-btn hidden" title="Panel de administrador">Admin</button>
+    <button type="button" id="logout-btn" class="btn small logout-btn" title="Cerrar sesión y volver al inicio">Salir</button>
     <section class="top-chip music-box" aria-label="Música">
       <div class="music-head">
         <span class="music-note">♪</span><span data-music-title class="music-title">—</span>
@@ -238,6 +287,10 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
 
 <div id="stage" aria-label="Juego Vínculo de Raíz">
   <div id="game-root"></div>
+  <div id="minimap" class="minimap hidden" aria-label="Mini mapa">
+    <canvas id="minimap-canvas" width="180" height="120"></canvas>
+    <div id="minimap-name" class="minimap-name">—</div>
+  </div>
   <div id="overlay-root">
     <div id="downed-overlay" class="downed-overlay hidden">
       <p class="downed-title">ESTÁS CAÍDO</p>
@@ -254,9 +307,9 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
     <div id="action-bar" class="action-bar" role="group" aria-label="Habilidades del héroe"></div>
   </div>
   <div id="controls-hint" class="controls-hint">
-    <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> moverse · <kbd>Espacio</kbd>/<kbd>J</kbd> atacar · <kbd>E</kbd> interactuar</span>
-    <span><kbd>1</kbd>–<kbd>5</kbd> habilidades · <kbd>B</kbd> mochila · <kbd>Q</kbd> misiones</span>
-    <span><kbd>K</kbd> habilidades · <kbd>M</kbd> música · <kbd>Esc</kbd> cerrar</span>
+    <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> moverse · <kbd>Espacio</kbd>/<kbd>J</kbd> atacar · <kbd>R</kbd> ataque múltiple (Nv. 30) · <kbd>E</kbd> interactuar</span>
+    <span><kbd>1</kbd>–<kbd>5</kbd> habilidades · <kbd>H</kbd> poción · <kbd>B</kbd> mochila · <kbd>Q</kbd> misiones</span>
+    <span><kbd>R</kbd>/<kbd>6</kbd>–<kbd>0</kbd>/<kbd>Z</kbd><kbd>X</kbd> ataques por nivel · <kbd>K</kbd> habilidades · <kbd>G</kbd> mapa · <kbd>Esc</kbd> cerrar</span>
   </div>
 </div>
 
@@ -286,6 +339,10 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
         <button type="button" class="join-mode-btn" data-join-mode="login" role="tab" aria-selected="false">Ya tengo personaje</button>
       </div>
       <p id="reg-session-hint" class="reg-session-hint hidden"></p>
+      <div id="quick-login" class="quick-login hidden">
+        <button type="button" id="quick-login-btn" class="btn primary big">Entrar</button>
+        <p class="reg-note">Este navegador ya conoce tu cuenta: puedes entrar directamente sin escribir la clave.</p>
+      </div>
 
       <div id="reg-step-1" class="reg-step">
         <div class="reg-step1-grid">
@@ -339,7 +396,7 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
         <div class="reg-companions">
           <div class="reg-companions-head">
             <span class="field-label">Compañeros posibles</span>
-            <span class="reg-note">Uno al azar entrará en tu equipo (máx. 3) y luchará desde la mochila.</span>
+            <span class="reg-note">Uno al azar entrará en tu equipo (máx. 5) y luchará desde la mochila.</span>
           </div>
           <div class="companion-strip">
             ${SPECIES_LIST.map(
@@ -413,7 +470,7 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
         </div>
         <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
       </div>
-      <p class="modal-lead">Sólo las <strong>3 criaturas del equipo</strong> activan su habilidad. Las de la mochila viajan contigo, pero descansan hasta que las equipes. No caminan por el mapa.</p>
+      <p class="modal-lead">Sólo las <strong>5 criaturas del equipo</strong> activan su habilidad y pueden invocarse. Las de la mochila viajan contigo, pero descansan hasta que las equipes. No caminan por el mapa.</p>
       <div id="backpack-content"></div>
     </div>
   </div>
@@ -433,6 +490,37 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
     </div>
   </div>
 
+  <div id="friends-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="friends-title">
+    <div class="modal-card panel friends-card">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">LISTA DE AMIGOS</p>
+          <h2 id="friends-title">Amigos</h2>
+        </div>
+        <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <p class="modal-lead">Agrega amigos por su nombre de héroe, mira quién está conectado y quién no, e invítalos a tu party con un clic.</p>
+      <form id="friend-add-form" class="friend-add-form" autocomplete="off">
+        <input id="friend-add-name" class="text-input" maxlength="16" placeholder="Nombre del héroe a agregar" spellcheck="false" />
+        <button type="submit" class="btn primary small">Agregar amigo</button>
+      </form>
+      <div id="friends-list" class="friends-list"></div>
+      <p class="board-note">Los amigos se guardan en tu cuenta y se sincronizan cuando cualquiera de los dos se conecta o cambia de mapa.</p>
+    </div>
+  </div>
+
+  <div id="profile-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+    <div class="modal-card panel profile-card" id="profile-card"></div>
+  </div>
+
+  <div id="admin-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+    <div class="modal-card panel admin-card" id="admin-card"></div>
+  </div>
+
+  <div id="worldmap-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="worldmap-title">
+    <div class="modal-card panel worldmap-card" id="worldmap-card"></div>
+  </div>
+
   <div id="skills-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="skills-title">
     <div class="modal-card panel skills-card">
       <div class="modal-head">
@@ -444,7 +532,7 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
       </div>
       <div id="skills-summary" class="skills-summary"></div>
       <div id="skills-content" class="skills-content"></div>
-      <p class="board-note">Cada rango cuesta 1 punto de habilidad (ganas 1 por nivel). Las universales sirven a cualquier clase; las de clase dependen de tu arma, que es fija para siempre. Las pasivas actúan solas en cuanto las aprendes.</p>
+      <p class="board-note">Cada rango cuesta 1 punto de habilidad (ganas 1 por nivel). Las pestañas agrupan por tramos de 30 niveles (Nv. 1–29, 30–59, 60–89…), con un máximo de 10 habilidades por tramo. Las universales sirven a cualquier clase; las de clase dependen de tu arma. Las pasivas actúan solas en cuanto las aprendes.</p>
     </div>
   </div>
 
@@ -518,6 +606,14 @@ export class GameUI {
   private currentNotice: { message: string; tone: 'info' | 'good' | 'warn' } | null = null;
   private party: PartySnapshot | null = null;
   private dungeon: DungeonStateSnapshot | null = null;
+  private backpackTab: 'items' | 'companions' = 'items';
+  private skillsTierStart = 1;
+  private keybinds: Record<string, string> = {};
+  private capturingKeybind: string | null = null;
+  private friends: FriendInfo[] = [];
+  private inspectedProfile: PlayerInspectProfile | null = null;
+  private knownAccount: { token: string; name: string; channel: number } | null = null;
+  private selectedDungeonId: string = DUNGEON_IDS[0];
   private pendingInvite: { fromId: string; fromName: string; fromRole: string } | null = null;
   private lastResult: DungeonResultSummary | null = null;
 
@@ -784,6 +880,15 @@ export class GameUI {
       this.actions.onPartyInvite(targetName);
     });
 
+    this.byId<HTMLFormElement>('friend-add-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const input = this.byId<HTMLInputElement>('friend-add-name');
+      const targetName = input.value.trim();
+      if (!targetName) return;
+      input.value = '';
+      this.actions.onFriendAdd(targetName);
+    });
+
     this.byId<HTMLButtonElement>('reconnect-btn').addEventListener('click', () => {
       if (this.reconnectBusy) return;
       this.reconnectBusy = true;
@@ -803,6 +908,10 @@ export class GameUI {
           id === 'backpack-modal' ||
           id === 'shop-modal' ||
           id === 'diary-modal' ||
+          id === 'worldmap-modal' ||
+          id === 'friends-modal' ||
+          id === 'profile-modal' ||
+          id === 'admin-modal' ||
           id === 'skills-modal' ||
           id === 'party-modal' ||
           id === 'trainer-modal' ||
@@ -816,6 +925,62 @@ export class GameUI {
 
     this.root.addEventListener('click', (event) => this.handleClick(event));
     window.addEventListener('keydown', (event) => this.handleGlobalKey(event));
+    this.refreshQuickLogin();
+  }
+
+  private refreshQuickLogin(): void {
+    const container = this.byId('quick-login');
+    const button = this.byId<HTMLButtonElement>('quick-login-btn');
+    let account: { token: string; name: string; channel: number } | null = null;
+    try {
+      const raw = window.localStorage.getItem(KNOWN_ACCOUNT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{ token: string; name: string; channel: number }>;
+        if (
+          typeof parsed.token === 'string' &&
+          parsed.token.length >= 16 &&
+          typeof parsed.name === 'string' &&
+          parsed.name.length > 0 &&
+          typeof parsed.channel === 'number'
+        ) {
+          account = { token: parsed.token, name: parsed.name, channel: parsed.channel };
+        }
+      }
+    } catch {
+      account = null;
+    }
+    this.knownAccount = account;
+    if (!account) {
+      container.classList.add('hidden');
+      return;
+    }
+    container.classList.remove('hidden');
+    button.textContent = `Entrar como ${account.name} (Canal ${account.channel})`;
+  }
+
+  /** Vuelve a la pantalla de inicio tras cerrar sesión, conservando la cuenta conocida. */
+  logoutToJoin(): void {
+    this.started = false;
+    this.profile = null;
+    this.room = null;
+    this.party = null;
+    this.dungeon = null;
+    this.friends = [];
+    this.inspectedProfile = null;
+    this.disconnected = false;
+    this.modal = 'none';
+    this.modalBusy = false;
+    this.byId('hud-top').classList.add('hidden');
+    this.byId('hud-bottom').classList.add('hidden');
+    this.byId('notice-bar').classList.add('hidden');
+    this.byId('party-bar').classList.add('hidden');
+    this.byId('minimap').classList.add('hidden');
+    this.byId('prompt').classList.add('hidden');
+    this.byId('downed-overlay').classList.add('hidden');
+    this.byId('join-screen').classList.remove('hidden');
+    this.resetNotices();
+    this.applyModalVisibility();
+    this.refreshQuickLogin();
   }
 
   private handleClick(event: Event): void {
@@ -849,13 +1014,114 @@ export class GameUI {
       this.applyRegistrationPreview();
       return;
     }
+    if (target.closest('#quick-login-btn')) {
+      if (this.knownAccount && !this.joinBusy) this.actions.onQuickLogin(this.knownAccount);
+      return;
+    }
+    if (target.closest('#logout-btn')) {
+      this.actions.onLogout();
+      return;
+    }
     if (target.closest('#open-backpack-btn')) {
       this.openBackpack();
+      return;
+    }
+    const backpackTab = target.closest<HTMLElement>('[data-backpack-tab]');
+    if (backpackTab) {
+      const tab = backpackTab.dataset.backpackTab === 'companions' ? 'companions' : 'items';
+      this.backpackTab = tab;
+      this.renderBackpack();
+      return;
+    }
+    if (target.closest('[data-use-potion]')) {
+      this.actions.onUsePotion();
+      return;
+    }
+    if (target.closest('[data-use-return-map]')) {
+      this.actions.onUseReturnMap();
+      return;
+    }
+    if (target.closest('#use-potion-btn')) {
+      this.actions.onUsePotion();
       return;
     }
     if (target.closest('#open-diary-btn')) {
       if (this.modal === 'diary') this.closeModal();
       else if (this.modal === 'none') this.openDiary();
+      return;
+    }
+    if (target.closest('#open-worldmap-btn')) {
+      if (this.modal === 'worldmap') this.closeModal();
+      else if (this.modal === 'none') this.openWorldMap();
+      return;
+    }
+    if (target.closest('#open-friends-btn')) {
+      if (this.modal === 'friends') this.closeModal();
+      else if (this.modal === 'none') this.openFriends();
+      return;
+    }
+    if (target.closest('#open-admin-btn')) {
+      if (this.modal === 'admin') this.closeModal();
+      else if (this.modal === 'none') this.openAdmin();
+      return;
+    }
+    const adminLevelBtn = target.closest<HTMLElement>('[data-admin-level]');
+    if (adminLevelBtn?.dataset.adminLevel) {
+     this.actions.onAdminSetLevel(Number(adminLevelBtn.dataset.adminLevel));
+      return;
+    }
+    if (target.closest('#admin-apply-level-btn')) {
+      const input = this.byId<HTMLInputElement>('admin-level-input');
+      const level = Math.max(1, Math.min(255, Math.floor(Number(input.value) || 1)));
+      this.actions.onAdminSetLevel(level);
+      return;
+    }
+    if (target.closest('#admin-god-btn')) {
+      this.actions.onAdminGod(!(this.profile?.adminGodMode ?? false));
+      return;
+    }
+    if (target.closest('[data-admin-kill]')) {
+      this.actions.onAdminKillAll();
+      return;
+    }
+    if (target.closest('[data-admin-heal]')) {
+      this.actions.onAdminHeal();
+      return;
+    }
+    if (target.closest('[data-admin-resources]')) {
+      this.actions.onAdminResources();
+      return;
+    }
+    if (target.closest('[data-admin-teleport]')) {
+      const select = this.byId<HTMLSelectElement>('admin-map-select');
+      if (select?.value) this.actions.onAdminTeleport(select.value);
+      return;
+    }
+    const friendRemove = target.closest<HTMLElement>('[data-friend-remove]');
+    if (friendRemove?.dataset.friendRemove) {
+      this.actions.onFriendRemove(friendRemove.dataset.friendRemove);
+      return;
+    }
+    const friendInvite = target.closest<HTMLElement>('[data-friend-invite]');
+    if (friendInvite?.dataset.friendInvite) {
+      const friend = this.friends.find((f) => f.id === friendInvite.dataset.friendInvite);
+      if (friend && friend.online) this.actions.onPartyInvite(friend.name);
+      return;
+    }
+    const friendInspect = target.closest<HTMLElement>('[data-friend-inspect]');
+    if (friendInspect?.dataset.friendInspect) {
+      this.actions.onInspectPlayer(friendInspect.dataset.friendInspect);
+      return;
+    }
+    const profileInvite = target.closest<HTMLElement>('[data-profile-invite]');
+    if (profileInvite && this.inspectedProfile) {
+      if (this.inspectedProfile.online) this.actions.onPartyInvite(this.inspectedProfile.name);
+      return;
+    }
+    if (target.closest('[data-profile-addfriend]')) {
+      if (this.inspectedProfile && !this.inspectedProfile.isFriend) {
+        this.actions.onFriendAdd(this.inspectedProfile.name);
+      }
       return;
     }
     if (target.closest('[data-party-respond]')) {
@@ -883,6 +1149,21 @@ export class GameUI {
     if (target.closest('#open-skills-btn')) {
       if (this.modal === 'skills') this.closeModal();
       else if (this.modal === 'none') this.openSkills();
+      return;
+    }
+    const skillsTier = target.closest<HTMLElement>('[data-skills-tier]');
+    if (skillsTier) {
+      const start = Number(skillsTier.dataset.skillsTier);
+      if (Number.isFinite(start) && start >= 1) {
+        this.skillsTierStart = start;
+        this.renderSkills();
+      }
+      return;
+    }
+    const keybindBtn = target.closest<HTMLElement>('[data-keybind-skill]');
+    if (keybindBtn?.dataset.keybindSkill) {
+      this.capturingKeybind = keybindBtn.dataset.keybindSkill;
+      this.renderSkills();
       return;
     }
     const abilityBtn = target.closest<HTMLElement>('[data-ability-cast]');
@@ -930,6 +1211,15 @@ export class GameUI {
       this.actions.onTeamUnequip(id);
       return;
     }
+    const reviveBtn = target.closest<HTMLElement>('[data-revive-creature]');
+    if (reviveBtn) {
+      const id = reviveBtn.dataset.reviveCreature;
+      if (!id) return;
+      this.modalBusy = true;
+      this.renderOpenModal();
+      this.actions.onReviveCreature(id);
+      return;
+    }
     const buyBtn = target.closest<HTMLElement>('[data-buy-balls]');
     if (buyBtn) {
       const quantity = Number(buyBtn.dataset.buyBalls);
@@ -937,6 +1227,33 @@ export class GameUI {
       this.modalBusy = true;
       this.renderOpenModal();
       this.actions.onBuyBalls(quantity);
+      return;
+    }
+    const buyPotionBtn = target.closest<HTMLElement>('[data-buy-potions]');
+    if (buyPotionBtn) {
+      const quantity = Number(buyPotionBtn.dataset.buyPotions);
+      if (quantity !== 1 && quantity !== 5) return;
+      this.modalBusy = true;
+      this.renderOpenModal();
+      this.actions.onBuyPotions(quantity);
+      return;
+    }
+    const buyMapBtn = target.closest<HTMLElement>('[data-buy-maps]');
+    if (buyMapBtn) {
+      const quantity = Number(buyMapBtn.dataset.buyMaps);
+      if (quantity !== 1 && quantity !== 5) return;
+      this.modalBusy = true;
+      this.renderOpenModal();
+      this.actions.onBuyMaps(quantity);
+      return;
+    }
+    const buyReviveBtn = target.closest<HTMLElement>('[data-buy-revives]');
+    if (buyReviveBtn) {
+      const quantity = Number(buyReviveBtn.dataset.buyRevives);
+      if (quantity !== 1 && quantity !== 5) return;
+      this.modalBusy = true;
+      this.renderOpenModal();
+      this.actions.onBuyRevives(quantity);
       return;
     }
     if (target.closest('#upgrade-weapon-btn')) {
@@ -947,6 +1264,32 @@ export class GameUI {
   }
 
   private handleGlobalKey(event: KeyboardEvent): void {
+    if (this.capturingKeybind && this.profile) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        this.capturingKeybind = null;
+        this.renderSkills();
+        return;
+      }
+      if (event.repeat) return;
+      const key = normalizeKeybindKey(event.key);
+      const skillId = this.capturingKeybind;
+      const binds = { ...this.keybinds };
+      const oldKey = binds[skillId];
+      const conflict = Object.entries(binds).find(([id, bound]) => id !== skillId && bound === key);
+      if (conflict) {
+        if (oldKey) binds[conflict[0]] = oldKey;
+        else delete binds[conflict[0]];
+      }
+      binds[skillId] = key;
+      this.keybinds = binds;
+      saveKeybinds(this.profile.role, binds);
+      this.actions.onKeybindsChanged(binds);
+      this.capturingKeybind = null;
+      this.renderSkills();
+      return;
+    }
     if (isTypingTarget(event.target)) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
@@ -960,6 +1303,10 @@ export class GameUI {
         this.modal === 'backpack' ||
         this.modal === 'shop' ||
         this.modal === 'diary' ||
+        this.modal === 'worldmap' ||
+        this.modal === 'friends' ||
+        this.modal === 'profile' ||
+        this.modal === 'admin' ||
         this.modal === 'skills' ||
         this.modal === 'party' ||
         this.modal === 'trainer' ||
@@ -982,6 +1329,23 @@ export class GameUI {
       event.preventDefault();
       if (this.modal === 'diary') this.closeModal();
       else if (this.modal === 'none') this.openDiary();
+      return;
+    }
+    if (event.key === 'g' || event.key === 'G') {
+      event.preventDefault();
+      if (this.modal === 'worldmap') this.closeModal();
+      else if (this.modal === 'none') this.openWorldMap();
+      return;
+    }
+    if (event.key === 'f' || event.key === 'F') {
+      event.preventDefault();
+      if (this.modal === 'friends') this.closeModal();
+      else if (this.modal === 'none') this.openFriends();
+      return;
+    }
+    if (event.key === 'h' || event.key === 'H') {
+      event.preventDefault();
+      if (this.modal === 'none') this.actions.onUsePotion();
       return;
     }
     if (event.key === 'k' || event.key === 'K') {
@@ -1009,6 +1373,10 @@ export class GameUI {
     this.byId('backpack-modal').classList.toggle('hidden', this.modal !== 'backpack');
     this.byId('shop-modal').classList.toggle('hidden', this.modal !== 'shop');
     this.byId('diary-modal').classList.toggle('hidden', this.modal !== 'diary');
+    this.byId('worldmap-modal').classList.toggle('hidden', this.modal !== 'worldmap');
+    this.byId('friends-modal').classList.toggle('hidden', this.modal !== 'friends');
+    this.byId('profile-modal').classList.toggle('hidden', this.modal !== 'profile');
+    this.byId('admin-modal').classList.toggle('hidden', this.modal !== 'admin');
     this.byId('skills-modal').classList.toggle('hidden', this.modal !== 'skills');
     this.byId('party-modal').classList.toggle('hidden', this.modal !== 'party');
     this.byId('trainer-modal').classList.toggle('hidden', this.modal !== 'trainer');
@@ -1031,6 +1399,18 @@ export class GameUI {
         break;
       case 'diary':
         this.renderDiary();
+        break;
+      case 'worldmap':
+        this.renderWorldMap();
+        break;
+      case 'friends':
+        this.renderFriends();
+        break;
+      case 'profile':
+        this.renderProfileModal();
+        break;
+      case 'admin':
+        this.renderAdmin();
         break;
       case 'skills':
         this.renderSkills();
@@ -1085,12 +1465,211 @@ export class GameUI {
     this.applyModalVisibility();
   }
 
+  openWorldMap(): void {
+    if (!this.profile) return;
+    this.modal = 'worldmap';
+    this.modalBusy = false;
+    this.renderWorldMap();
+    this.applyModalVisibility();
+  }
+
+  openFriends(): void {
+    if (!this.profile) return;
+    this.modal = 'friends';
+    this.modalBusy = false;
+    this.renderFriends();
+    this.applyModalVisibility();
+  }
+
+  openAdmin(): void {
+    if (!this.profile?.admin) return;
+    this.modal = 'admin';
+    this.modalBusy = false;
+    this.renderAdmin();
+    this.applyModalVisibility();
+  }
+
+  private renderAdmin(): void {
+    const profile = this.profile;
+    if (!profile?.admin) return;
+    const card = this.byId('admin-card');
+    const maps = Object.values(MAPS).filter((map) => !map.instanceOnly);
+    const options = maps
+      .map(
+        (map) =>
+          `<option value="${map.id}" ${map.id === profile.mapId ? 'selected' : ''}>${escapeHtml(map.name)}</option>`,
+      )
+      .join('');
+    const quickLevels = [1, 10, 20, 30, 50, 75, 100, 130, 180, 255];
+    card.innerHTML = `
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">PODERES DE ADMINISTRADOR</p>
+          <h2 id="admin-title">Panel de ${escapeHtml(profile.name)}</h2>
+        </div>
+        <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <p class="modal-lead">Control total de pruebas: cambia tu nivel, activa la invulnerabilidad, limpia la sala, recibe recursos o viaja a cualquier zona.</p>
+      <section class="admin-section">
+        <h3 class="section-title">Nivel del personaje</h3>
+        <div class="admin-row">
+          <input id="admin-level-input" class="text-input admin-level-input" type="number" min="1" max="255" value="${profile.level}" />
+          <button type="button" id="admin-apply-level-btn" class="btn primary small">Aplicar nivel</button>
+          <span class="lv">Nivel actual: <strong>${profile.level}</strong></span>
+        </div>
+        <div class="admin-quick-levels">
+          ${quickLevels.map((lv) => `<button type="button" class="btn small" data-admin-level="${lv}">Nv. ${lv}</button>`).join('')}
+        </div>
+      </section>
+      <section class="admin-section">
+        <h3 class="section-title">Poderes</h3>
+        <div class="admin-actions">
+          <button type="button" id="admin-god-btn" class="btn ${profile.adminGodMode ? 'primary' : ''} small">Modo Dios: ${profile.adminGodMode ? 'ACTIVADO' : 'desactivado'}</button>
+          <button type="button" class="btn small" data-admin-kill>Matar todos los monstruos</button>
+          <button type="button" class="btn small" data-admin-heal>Curar al máximo</button>
+          <button type="button" class="btn gold small" data-admin-resources>Dar recursos</button>
+        </div>
+      </section>
+      <section class="admin-section">
+        <h3 class="section-title">Viaje rápido</h3>
+        <div class="admin-row">
+          <select id="admin-map-select" class="select-input admin-map-select">${options}</select>
+          <button type="button" class="btn primary small" data-admin-teleport>Ir al mapa</button>
+        </div>
+      </section>`;
+  }
+
+  updateFriends(friends: FriendInfo[]): void {
+    this.friends = [...friends];
+    if (this.inspectedProfile) {
+      const entry = friends.find((friend) => friend.id === this.inspectedProfile!.id);
+      if (entry) {
+        this.inspectedProfile.isFriend = true;
+        this.inspectedProfile.online = entry.online;
+        this.inspectedProfile.level = entry.level;
+        this.inspectedProfile.role = entry.role;
+      }
+    }
+    if (this.started) {
+      const online = this.friends.filter((friend) => friend.online).length;
+      const label = this.byId('friends-label');
+      if (label) label.textContent = this.friends.length > 0 ? `Amigos (${online}/${this.friends.length})` : 'Amigos';
+      if (this.modal === 'friends') this.renderFriends();
+      if (this.modal === 'profile') this.renderProfileModal();
+    }
+  }
+
+  showPlayerProfile(profile: PlayerInspectProfile): void {
+    this.inspectedProfile = profile;
+    this.modal = 'profile';
+    this.modalBusy = false;
+    this.renderProfileModal();
+    this.applyModalVisibility();
+  }
+
+  private renderFriends(): void {
+    const container = this.byId('friends-list');
+    const partyIds = new Set((this.party?.members ?? []).map((member) => member.id));
+    if (this.friends.length === 0) {
+      container.innerHTML = '<p class="empty-note">Todavía no tienes amigos. Escribe el nombre de un héroe arriba para agregarlo.</p>';
+      return;
+    }
+    const rows = [...this.friends]
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+      .map((friend) => {
+        const role = ROLES[friend.role];
+        const status = friend.online ? 'En línea' : 'Desconectado';
+        const canInvite = friend.online && !partyIds.has(friend.id);
+        const inParty = partyIds.has(friend.id);
+        return `
+          <article class="friend-row ${friend.online ? 'online' : 'offline'}">
+            <div class="friend-main">
+              <div class="friend-head">
+                <strong>${escapeHtml(friend.name)}</strong>
+                <span class="status-badge ${friend.online ? 'friend-online' : 'friend-offline'}">${status}</span>
+                <span class="lv">${escapeHtml(role?.name ?? friend.role)} · Nv. ${friend.level}</span>
+              </div>
+              <div class="friend-meta">${escapeHtml(getMap(friend.mapId)?.name ?? friend.mapId)} · Canal ${friend.channel}</div>
+            </div>
+            <div class="friend-actions">
+              <button type="button" class="btn small" data-friend-inspect="${escapeHtml(friend.id)}">Ver reseña</button>
+              <button type="button" class="btn primary small" data-friend-invite="${escapeHtml(friend.id)}" ${canInvite ? '' : 'disabled'} title="${inParty ? 'Ya está en tu party' : friend.online ? 'Invitar a tu party' : 'Está desconectado'}">${inParty ? 'En tu party' : 'Invitar a party'}</button>
+              <button type="button" class="btn ghost small" data-friend-remove="${escapeHtml(friend.id)}">Eliminar</button>
+            </div>
+          </article>`;
+      })
+      .join('');
+    container.innerHTML = rows;
+  }
+
+  private renderProfileModal(): void {
+    const profile = this.inspectedProfile;
+    const card = this.byId('profile-card');
+    if (!profile) {
+      card.innerHTML = '<p class="empty-note">Sin reseña.</p>';
+      return;
+    }
+    const local = this.profile;
+    const role = ROLES[profile.role];
+    const weapon = WEAPONS[profile.weapon];
+    const isSelf = local?.id === profile.id;
+    const inParty = Boolean(this.party?.members.some((member) => member.id === profile.id));
+    const hpPct = pct(profile.hp, profile.maxHp);
+    const teamHtml =
+      profile.team.length > 0
+        ? profile.team
+            .map(
+              (creature) =>
+                `<span class="profile-team-chip"><img src="${creatureSprite(creature.speciesId)}" alt="" /><span>${escapeHtml(creature.name)} Nv.${creature.level}</span></span>`,
+            )
+            .join('')
+        : '<span class="empty-note">Sin criaturas en el equipo.</span>';
+    card.innerHTML = `
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">RESEÑA DE HÉROE</p>
+          <h2 id="profile-title">${escapeHtml(profile.name)}</h2>
+        </div>
+        <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <div class="profile-header">
+        <span class="status-badge ${profile.online ? 'friend-online' : 'friend-offline'}">${profile.online ? 'En línea' : 'Desconectado'}</span>
+        <span class="lv">${escapeHtml(role?.name ?? profile.role)} · Nv. ${profile.level}</span>
+        <span class="lv">${escapeHtml(getMap(profile.mapId)?.name ?? profile.mapId)} · Canal ${profile.channel}</span>
+      </div>
+      <div class="profile-grid">
+        <div class="profile-box">
+          <span class="stat-label">Vida</span>
+          <div class="stat-row"><div class="bar hp"><span class="${hpClass(profile.hp, profile.maxHp)}" style="width:${hpPct}%"></span></div><span class="stat-num">${profile.hp}/${profile.maxHp}</span></div>
+        </div>
+        <div class="profile-box">
+          <span class="stat-label">Arma</span>
+          <div class="profile-weapon"><img src="${weaponIcon(profile.weapon)}" alt="" /><strong>${escapeHtml(weapon.name)}</strong><span class="lv">Nv. ${profile.weaponLevel}</span></div>
+        </div>
+      </div>
+      <div class="profile-box">
+        <span class="stat-label">Equipo activo</span>
+        <div class="profile-team">${teamHtml}</div>
+      </div>
+      <div class="shop-actions profile-actions">
+        ${isSelf ? '<span class="lv">Eres tú.</span>' : ''}
+        ${!isSelf && !profile.isFriend ? '<button type="button" class="btn small" data-profile-addfriend>Agregar amigo</button>' : ''}
+        ${!isSelf ? `<button type="button" class="btn primary small" data-profile-invite ${profile.online && !inParty ? '' : 'disabled'}>${inParty ? 'Ya está en tu party' : profile.online ? 'Invitar a mi party' : 'Desconectado'}</button>` : ''}
+      </div>`;
+  }
+
   openSkills(): void {
     if (!this.profile) return;
+    this.skillsTierStart = this.skillsTierForLevel(this.profile.level);
     this.modal = 'skills';
     this.modalBusy = false;
     this.renderSkills();
     this.applyModalVisibility();
+  }
+
+  private skillsTierForLevel(level: number): number {
+    if (level < 30) return 1;
+    return 30 + Math.floor((level - 30) / 30) * 30;
   }
 
   openParty(): void {
@@ -1109,8 +1688,9 @@ export class GameUI {
     this.applyModalVisibility();
   }
 
-  openDungeon(): void {
+  openDungeon(dungeonId?: string): void {
     if (!this.profile) return;
+    if (dungeonId && DUNGEONS[dungeonId]) this.selectedDungeonId = dungeonId;
     this.modal = 'dungeon';
     this.modalBusy = false;
     this.renderDungeonModal();
@@ -1158,7 +1738,7 @@ export class GameUI {
             <strong>${escapeHtml(species.skill.name)}</strong>
             <p>${escapeHtml(species.skill.description)}</p>
           </div>
-          <p class="reg-note">Está en tu <strong>equipo (1/3)</strong>. Aunque no camina por el mapa, actuará solo desde la mochila: pulsa <kbd>B</kbd> para gestionar tu equipo y tu mochila.</p>
+          <p class="reg-note">Está en tu <strong>equipo (1/${MAX_TEAM_SIZE})</strong>. Aunque no camina por el mapa, actuará solo desde la mochila: pulsa <kbd>B</kbd> para gestionar tu equipo y tu mochila.</p>
         </div>
       </div>
       <div class="reg-actions"><button type="button" class="btn primary big" data-close-modal>¡Vamos!</button></div>`;
@@ -1170,6 +1750,8 @@ export class GameUI {
     this.started = true;
     this.joinBusy = false;
     this.profile = profile;
+    this.keybinds = loadKeybinds(profile.role);
+    this.capturingKeybind = null;
     this.room = room;
     this.disconnected = false;
     this.reconnectBusy = false;
@@ -1216,6 +1798,10 @@ export class GameUI {
   /* ---------------------------------- Estado ---------------------------------- */
 
   updateProfile(profile: PlayerProfile): void {
+    if (this.profile && this.profile.role !== profile.role) {
+      this.keybinds = loadKeybinds(profile.role);
+      this.capturingKeybind = null;
+    }
     this.profile = profile;
     this.modalBusy = false;
     if (this.started) {
@@ -1370,7 +1956,157 @@ export class GameUI {
     this.renderAbilities(profile);
     this.renderDiaryButton(profile);
     this.renderSkillsButton(profile);
+    const friendsLabel = this.byId('friends-label');
+    if (friendsLabel) {
+      const online = this.friends.filter((friend) => friend.online).length;
+      friendsLabel.textContent = this.friends.length > 0 ? `Amigos (${online}/${this.friends.length})` : 'Amigos';
+    }
+    this.byId('open-admin-btn').classList.toggle('hidden', !profile.admin);
     this.renderMusic();
+    this.updateMinimap();
+  }
+
+  /** Mini mapa del mapa actual: terreno, salidas, NPCs, jugadores y animales. */
+  updateMinimap(): void {
+    const wrap = this.root.querySelector<HTMLElement>('#minimap');
+    const canvas = this.root.querySelector<HTMLCanvasElement>('#minimap-canvas');
+    const profile = this.profile;
+    const room = this.room;
+    if (!wrap || !canvas || !profile || !room) {
+      wrap?.classList.add('hidden');
+      return;
+    }
+    const map = MAPS[room.mapId];
+    if (!map) {
+      wrap.classList.add('hidden');
+      return;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    wrap.classList.remove('hidden');
+    const nameEl = this.root.querySelector<HTMLElement>('#minimap-name');
+    if (nameEl) nameEl.textContent = map.name;
+
+    const cell = Math.max(2, Math.min(5, Math.floor(180 / Math.max(1, map.width)), Math.floor(120 / Math.max(1, map.height))));
+    const width = map.width * cell;
+    const height = map.height * cell;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    ctx.clearRect(0, 0, width, height);
+
+    const region = map.region;
+    const isDeep = region === 'abismo-profundo';
+    const isCave = region === 'cavernas-de-raiz' || map.kind === 'dungeon';
+    const theme = map.kind === 'dungeon' ? getTheme(map.theme) : undefined;
+    const pal = theme
+      ? {
+          floor: theme.palette.ground,
+          grass: theme.palette.ground,
+          path: theme.palette.path,
+          rock: theme.palette.background,
+          water: theme.palette.accent,
+          sand: theme.palette.path,
+        }
+      : isDeep
+        ? { floor: '#2a1630', grass: '#45204a', path: '#9a6ab0', rock: '#0c0712', water: '#ff5a1a', sand: '#6a4a70' }
+        : isCave
+          ? { floor: '#1a2420', grass: '#2f4a38', path: '#8a9a70', rock: '#080c0a', water: '#3c7ca8', sand: '#8a8060' }
+          : { floor: '#3f7a3f', grass: '#2d6b2d', path: '#d8c188', rock: '#1e2e22', water: '#3c8cc8', sand: '#d8c890' };
+
+    ctx.fillStyle = pal.rock;
+    ctx.fillRect(0, 0, width, height);
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const ch = map.tiles[y][x];
+        let color: string;
+        switch (ch) {
+          case '.':
+            color = pal.floor;
+            break;
+          case ',':
+            color = pal.grass;
+            break;
+          case 'p':
+            color = pal.path;
+            break;
+          case 'c':
+            color = isDeep ? '#3a2244' : isCave ? '#26362e' : '#b8a888';
+            break;
+          case 'f':
+            color = '#e8a0b0';
+            break;
+          case 's':
+            color = pal.sand;
+            break;
+          case 'w':
+            color = pal.water;
+            break;
+          case 'K':
+            color = isCave ? '#ffb347' : '#5ad8ff';
+            break;
+          case 'T':
+          case 'H':
+          case 'W':
+          case 'D':
+          case 'R':
+          case 'F':
+          case 'r':
+          case 'b':
+          case 'M':
+          case 'j':
+            color = pal.rock;
+            break;
+          default:
+            color = pal.floor;
+        }
+        ctx.fillStyle = color;
+        ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+
+    // Salidas del mapa en amarillo brillante.
+    ctx.fillStyle = '#ffe066';
+    for (const exit of map.exits) {
+      ctx.fillRect(exit.x * cell, exit.y * cell, cell, cell);
+    }
+
+    // NPCs en cian.
+    ctx.fillStyle = '#62d8ff';
+    for (const npc of map.npcs) {
+      ctx.fillRect(npc.x * cell, npc.y * cell, Math.max(2, cell), Math.max(2, cell));
+    }
+    // Arbustos de bayas en verde claro.
+    ctx.fillStyle = '#9be27a';
+    for (const node of room.nodes) {
+      ctx.fillRect(node.x * cell, node.y * cell, Math.max(1, cell - 1), Math.max(1, cell - 1));
+    }
+    // Runas del sello en magenta brillante.
+    ctx.fillStyle = '#ff6ae0';
+    for (const rune of this.dungeon?.puzzle.runes ?? []) {
+      if (rune.collected) continue;
+      ctx.fillRect(rune.x * cell - 1, rune.y * cell - 1, Math.max(3, cell + 1), Math.max(3, cell + 1));
+    }
+    // Animales salvajes en rojo.
+    ctx.fillStyle = '#ff4a4a';
+    for (const wild of room.wilds) {
+      const size = wild.boss ? Math.max(3, cell + 1) : Math.max(2, cell - 1);
+      ctx.fillRect(wild.x * cell, wild.y * cell, size, size);
+    }
+    // Compañeros de party en verde brillante y otros jugadores en azul claro.
+    const partyIds = new Set((this.party?.members ?? []).map((member) => member.id));
+    for (const player of room.players) {
+      ctx.fillStyle = partyIds.has(player.id) ? '#7dffb0' : '#8fd0ff';
+      ctx.fillRect(player.x * cell, player.y * cell, Math.max(2, cell), Math.max(2, cell));
+    }
+    // Jugador local en blanco con borde dorado.
+    const px = Math.max(0, Math.min(map.width - 1, profile.x));
+    const py = Math.max(0, Math.min(map.height - 1, profile.y));
+    ctx.fillStyle = '#fff6c8';
+    ctx.fillRect(px * cell - 1, py * cell - 1, cell + 2, cell + 2);
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(px * cell, py * cell, cell, cell);
   }
 
   private renderCharacter(profile: PlayerProfile): void {
@@ -1398,7 +2134,13 @@ export class GameUI {
     this.byId('char-weapon-level').textContent = `Nv. ${profile.weaponLevel}`;
     this.byId('money-text').textContent = String(profile.money);
     this.byId('balls-text').textContent = String(profile.animabolas);
+    this.byId('potion-text').textContent = String(profile.potions ?? 0);
+    const potionButton = this.byId<HTMLButtonElement>('use-potion-btn');
+    potionButton.classList.toggle('empty', (profile.potions ?? 0) < 1 || profile.hp >= profile.maxHp);
     this.byId('essence-text').textContent = String(profile.essences);
+    const mana = profile.mana ?? MANA_UNLIMITED;
+    const maxMana = profile.maxMana ?? MANA_UNLIMITED;
+    this.byId('mana-text').textContent = maxMana >= MANA_UNLIMITED ? '∞' : `${mana}/${maxMana}`;
   }
 
   private renderTeam(profile: PlayerProfile): void {
@@ -1411,13 +2153,14 @@ export class GameUI {
         continue;
       }
       const species = SPECIES[creature.speciesId];
+      const fallen = Boolean(creature.fallen);
       slots.push(`
-        <div class="team-slot role-${roleClass(species.role)}">
+        <div class="team-slot role-${roleClass(species.role)}${fallen ? ' fallen' : ''}">
           <span class="slot-key">${i + 1}</span>
           <img src="${creatureSprite(species.id)}" alt="" />
           <div class="team-slot-info">
             <strong title="${escapeHtml(creature.name)}">${escapeHtml(creature.name)}</strong>
-            <span class="team-skill" title="${ROLE_LABEL[species.role]}: ${escapeHtml(species.skill.description)}"><em>Nv.${creature.level}</em> <b>${escapeHtml(species.skill.name)}</b></span>
+            <span class="team-skill" title="${fallen ? 'Criatura caída: revívela para que pueda actuar o ser invocada' : `${ROLE_LABEL[species.role]}: ${escapeHtml(species.skill.description)}`}">${fallen ? '<b style="color:#ff9b8a">Caído</b>' : `<em>Nv.${creature.level}</em> <b>${escapeHtml(species.skill.name)}</b>`}</span>
           </div>
         </div>`);
     }
@@ -1529,13 +2272,25 @@ export class GameUI {
       const fallbackName = effect.skillId.startsWith('companion-') ? 'Escudo' : effect.kind;
       const name = def?.name ?? fallbackName;
       const icon =
-        effect.kind === 'haste' ? '»' : effect.kind === 'heal_over_time' ? '✚' : effect.kind === 'damage_buff' ? '✦' : '◈';
+        effect.kind === 'haste'
+          ? '»'
+          : effect.kind === 'heal_over_time'
+            ? '✚'
+            : effect.kind === 'mana_regen'
+              ? 'M'
+              : effect.kind === 'xp_bonus'
+                ? 'XP'
+                : effect.kind === 'damage_buff'
+                  ? '✦'
+                  : '◈';
       const seconds = Math.ceil(effect.remainingMs / 1000);
       const value = effect.value.toFixed(2).replace('.', ',');
       let detail = `${seconds} s`;
       if (effect.kind === 'shield') detail = `${Math.round(effect.value)} · ${seconds} s`;
       else if (effect.kind === 'haste' || effect.kind === 'damage_buff') detail = `×${value} · ${seconds} s`;
-      else if (effect.kind === 'heal_over_time') detail = `+${effect.value}/s · ${seconds} s`;
+      else if (effect.kind === 'heal_over_time' || effect.kind === 'mana_regen') detail = `+${effect.value}/s · ${seconds} s`;
+      else if (effect.kind === 'xp_bonus') detail = `+${Math.round(effect.value * 100)}% · ${seconds} s`;
+      else if (effect.kind === 'damage_reduction') detail = `-${Math.round(effect.value * 100)}% · ${seconds} s`;
       chips.push(
         `<span class="effect-chip kind-${effect.kind}"><b>${icon}</b> ${escapeHtml(name)} <em>${detail}</em></span>`,
       );
@@ -1552,13 +2307,17 @@ export class GameUI {
     const lockedLevel = profile.level < def.unlockLevel;
     const maxed = rank >= def.maxRank;
     const nextRank = maxed ? def.maxRank : Math.max(1, rank + 1);
-    const key = def.hotbarSlot !== null ? `<kbd>${def.hotbarSlot + 1}</kbd>` : '';
+    const keyLabel = def.hotbarSlot !== null ? String(def.hotbarSlot + 1) : def.hotkey ?? '';
+    const key = keyLabel ? `<kbd>${escapeHtml(keyLabel)}</kbd>` : '';
     const targetTag = def.target === 'party' ? ' · <span class="party-tag">GRUPO</span>' : def.target === 'ally_downed' ? ' · <span class="party-tag revive-tag">ALIADO</span>' : '';
-    const kindLabel = def.kind === 'active' ? `Activa · tecla ${key}${targetTag}` : 'Pasiva';
-    const pips = Array.from(
-      { length: def.maxRank },
-      (_, index) => `<span class="rank-pip${index < rank ? ' filled' : ''}"></span>`,
-    ).join('');
+    const kindLabel = def.kind === 'active' ? `Activa · tecla ${key || keyLabel}${targetTag}` : 'Pasiva';
+    const pips =
+      def.maxRank > 5
+        ? `<span class="rank-count" title="Rango ${rank}/${def.maxRank}">${rank}/${def.maxRank}</span>`
+        : Array.from(
+            { length: def.maxRank },
+            (_, index) => `<span class="rank-pip${index < rank ? ' filled' : ''}"></span>`,
+          ).join('');
     let action: string;
     if (lockedLevel) {
       action = `<button type="button" class="btn small" disabled>Requiere nivel ${def.unlockLevel}</button>`;
@@ -1576,9 +2335,14 @@ export class GameUI {
     const nextLine = maxed
       ? ''
       : `<p class="skill-effect next"><b>${rank === 0 ? 'Rango 1' : `Rango ${nextRank}`}:</b> ${escapeHtml(skillEffectsText(def, nextRank))}</p>`;
+    const rankForCost = maxed ? def.maxRank : Math.max(1, rank + 1);
+    const manaCostText = skillManaCost(def, rankForCost);
+    const effectiveCooldown = def.kind === 'active' ? skillCooldownMs(def, rankForCost) : 0;
     const cdLine =
       def.kind === 'active'
-        ? `Enfriamiento base: ${formatSeconds(skillCooldownMs(def, maxed ? def.maxRank : nextRank))}${def.cooldownByRank ? ' (mejora con el rango)' : ''}`
+        ? effectiveCooldown > 0
+          ? `Enfriamiento base: ${formatSeconds(effectiveCooldown)}${def.cooldownByRank ? ' (mejora con el rango)' : ''}${manaCostText ? ` · ${manaCostText} maná` : ''}`
+          : `Sin enfriamiento: úsala en cualquier momento${manaCostText ? ` · ${manaCostText} maná` : ''}`
         : 'Actúa siempre que esté aprendida';
     return `<article class="skill-card ${def.kind}${rank > 0 ? ' learned' : ''}${lockedLevel ? ' locked' : ''}" data-skill-id="${def.id}" style="--skill-color:${def.color}">
       <div class="skill-card-head">
@@ -1593,6 +2357,11 @@ export class GameUI {
       ${nowLine}${nextLine}
       <div class="skill-card-foot">
         <span class="skill-cd">${cdLine}</span>
+        ${
+          def.kind === 'active'
+            ? `<button type="button" class="btn small keybind-btn ${this.capturingKeybind === def.id ? 'capturing' : ''}" data-keybind-skill="${def.id}">${this.capturingKeybind === def.id ? 'Pulsa una tecla…' : `Tecla: ${escapeHtml(this.keybinds[def.id] ?? '—')}`}</button>`
+            : ''
+        }
         ${action}
       </div>
     </article>`;
@@ -1620,23 +2389,168 @@ export class GameUI {
         <span class="skills-spent">Rangos aprendidos: <strong>${spent}</strong></span>
       </div>
       <p class="skills-passives">Pasivas activas: ${passives.length > 0 ? passives.join(' · ') : 'ninguna todavía'}.</p>`;
-    const sections: Array<{ title: string; sub: string; list: readonly SkillDef[] }> = [
-      { title: 'Universales', sub: 'Cualquier rol · tecla 1', list: UNIVERSAL_SKILLS },
-      {
-        title: `Rama de ${cls.name}`,
-        sub: `Arma: ${WEAPONS[roleWeapon(profile.role)].name} · teclas 2–5`, // arma de rol obtenida al nivel 3
-        list: ROLE_SKILLS[profile.role],
-      },
-    ];
-    this.byId('skills-content').innerHTML = sections
+    const allSkills: SkillDef[] = [...UNIVERSAL_SKILLS, ...ROLE_SKILLS[profile.role]];
+    const maxLevel = Math.max(...allSkills.map((def) => def.unlockLevel), 29);
+    const tierStarts: number[] = [1];
+    for (let start = 30; start <= maxLevel; start += 30) tierStarts.push(start);
+    let tierStart = tierStarts.includes(this.skillsTierStart) ? this.skillsTierStart : 1;
+    if (!tierStarts.includes(this.skillsTierStart)) {
+      const currentTier = this.skillsTierForLevel(profile.level);
+      tierStart = tierStarts.includes(currentTier) ? currentTier : tierStarts[tierStarts.length - 1] ?? 1;
+    }
+    this.skillsTierStart = tierStart;
+    const tierEnd = tierStart === 1 ? 29 : tierStart + 29;
+    const inTier = (def: SkillDef): boolean => def.unlockLevel >= tierStart && def.unlockLevel <= tierEnd;
+    const tiersHtml = tierStarts
       .map(
-        (section) => `
-        <section class="skills-section">
-          <h3 class="section-title">${escapeHtml(section.title)} <span>${escapeHtml(section.sub)}</span></h3>
-          <div class="skills-grid">${section.list.map((def) => this.skillCard(profile, def)).join('')}</div>
-        </section>`,
+        (start) => {
+          const end = start === 1 ? 29 : start + 29;
+          return `<button type="button" class="backpack-tab ${start === tierStart ? 'active' : ''}" data-skills-tier="${start}" role="tab" aria-selected="${start === tierStart}">Nv. ${start}–${end}</button>`;
+        },
       )
       .join('');
+    const sections: Array<{ title: string; sub: string; list: readonly SkillDef[] }> = [
+      {
+        title: 'Universales y maestrías',
+        sub: `Cualquier rol · nivel ${tierStart}–${tierEnd}`,
+        list: UNIVERSAL_SKILLS.filter(inTier),
+      },
+      {
+        title: `Rama de ${cls.name}`,
+        sub: `Arma: ${WEAPONS[roleWeapon(profile.role)].name} · nivel ${tierStart}–${tierEnd}`,
+        list: ROLE_SKILLS[profile.role].filter(inTier),
+      },
+    ];
+    this.byId('skills-content').innerHTML = `
+      <div class="backpack-tabs skills-tabs" role="tablist" aria-label="Habilidades por nivel">${tiersHtml}</div>
+      ${sections
+        .map(
+          (section) => `
+          <section class="skills-section">
+            <h3 class="section-title">${escapeHtml(section.title)} <span>${escapeHtml(section.sub)}</span></h3>
+            ${
+              section.list.length > 0
+                ? `<div class="skills-grid">${section.list.map((def) => this.skillCard(profile, def)).join('')}</div>`
+                : '<p class="empty-note">No hay habilidades nuevas en este tramo de niveles para esta categoría.</p>'
+            }
+          </section>`,
+        )
+        .join('')}`;
+  }
+
+  private renderWorldMap(): void {
+    const profile = this.profile;
+    if (!profile) return;
+    const card = this.byId('worldmap-card');
+    const kindLabel: Record<string, string> = {
+      town: 'Ciudad',
+      route: 'Ruta',
+      forest: 'Bosque',
+      lake: 'Lago',
+      cave: 'Cueva',
+      dungeon: 'Mazmorra',
+    };
+    const kindShort: Record<string, string> = {
+      town: 'CIU',
+      route: 'RUT',
+      forest: 'BOS',
+      lake: 'LAG',
+      cave: 'CUE',
+      dungeon: 'MAZ',
+    };
+    const kindColor: Record<string, string> = {
+      town: '#f0c24f',
+      route: '#9be27a',
+      forest: '#4faa55',
+      lake: '#4fc3e8',
+      cave: '#b08cff',
+      dungeon: '#ff7a5a',
+    };
+    const positions: Record<string, [number, number]> = {
+      'villa-raiz': [80, 205],
+      'ruta-1': [210, 205],
+      'claro-tranquilo': [145, 85],
+      'bosque-de-musgo': [345, 205],
+      'lago-espejo': [480, 205],
+      'caverna-de-musgo': [610, 205],
+      'caverna-de-cristal': [740, 205],
+      'abismo-de-raiz': [870, 205],
+      'corazon-del-abismo': [1005, 205],
+      'galeria-de-obsidiana': [1005, 335],
+      'trono-de-las-sombras': [865, 425],
+      'foso-de-los-antiguos': [705, 425],
+      'santuario-del-vacio': [555, 425],
+      'ciudad-ambar': [230, 340],
+      'pantano-ambar': [110, 425],
+      'ruinas-ambar': [360, 425],
+    };
+    const maps = Object.values(MAPS).filter((map) => !map.instanceOnly);
+    const edges = new Map<string, { a: string; b: string }>();
+    for (const map of maps) {
+      for (const exit of map.exits) {
+        const dest = MAPS[exit.toMapId];
+        if (!dest || dest.instanceOnly || dest.id === map.id) continue;
+        const key = [map.id, dest.id].sort().join('|');
+        if (!edges.has(key)) edges.set(key, { a: map.id, b: dest.id });
+      }
+    }
+    const edgeSvg = [...edges.values()]
+      .map(({ a, b }) => {
+        const pa = positions[a];
+        const pb = positions[b];
+        if (!pa || !pb) return '';
+        return `<line x1="${pa[0]}" y1="${pa[1]}" x2="${pb[0]}" y2="${pb[1]}" class="worldmap-edge" />`;
+      })
+      .join('');
+    const partyByMap = new Map<string, string[]>();
+    for (const member of this.party?.members ?? []) {
+      if (member.id === profile.id) continue;
+      const list = partyByMap.get(member.mapId) ?? [];
+      list.push(member.online ? member.name : `${member.name} (off)`);
+      partyByMap.set(member.mapId, list);
+    }
+    const nodeSvg = maps
+      .map((map) => {
+        const [x, y] = positions[map.id] ?? [80, 80];
+        const current = map.id === profile.mapId;
+        const color = kindColor[map.kind] ?? '#d8c188';
+        const partyHere = partyByMap.get(map.id) ?? [];
+        return `<g class="worldmap-node${current ? ' current' : ''}">
+          ${current ? `<circle cx="${x}" cy="${y}" r="32" class="worldmap-pulse" />` : ''}
+          <circle cx="${x}" cy="${y}" r="${current ? 23 : 19}" fill="${color}" stroke="#231820" stroke-width="3" />
+          <text x="${x}" y="${y + 4}" text-anchor="middle" class="worldmap-node-code">${kindShort[map.kind] ?? 'ZON'}</text>
+          <text x="${x}" y="${y + 40}" text-anchor="middle" class="worldmap-node-name">${escapeHtml(map.name)}</text>
+          <text x="${x}" y="${y + 53}" text-anchor="middle" class="worldmap-node-kind">${kindLabel[map.kind] ?? map.kind}</text>
+          ${partyHere.length > 0 ? `<text x="${x}" y="${y + 68}" text-anchor="middle" class="worldmap-party">Party: ${escapeHtml(partyHere.join(', '))}</text>` : ''}
+        </g>`;
+      })
+      .join('');
+    const currentMap = MAPS[profile.mapId];
+    const currentKind = currentMap ? kindLabel[currentMap.kind] ?? currentMap.kind : '';
+    card.innerHTML = `
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">MAPA DEL MUNDO</p>
+          <h2 id="worldmap-title">Dónde estás</h2>
+        </div>
+        <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <p class="modal-lead">Estás en: <strong>${escapeHtml(currentKind)} · ${escapeHtml(currentMap?.name ?? profile.mapId)}</strong>. Pulsa <kbd>G</kbd> para abrir o cerrar este mapa.</p>
+      <div class="worldmap-wrap">
+        <svg class="worldmap-svg" viewBox="0 0 1085 520" role="img" aria-label="Mapa del mundo con todas las zonas">
+          <rect x="0" y="0" width="1085" height="520" rx="16" class="worldmap-bg" />
+          ${edgeSvg}
+          ${nodeSvg}
+        </svg>
+      </div>
+      <div class="worldmap-legend">
+        <span><i style="background:#f0c24f"></i>Ciudad</span>
+        <span><i style="background:#9be27a"></i>Ruta</span>
+        <span><i style="background:#4faa55"></i>Bosque</span>
+        <span><i style="background:#4fc3e8"></i>Lago</span>
+        <span><i style="background:#b08cff"></i>Cueva</span>
+        <span class="worldmap-legend-current">Tu zona actual</span>
+      </div>`;
   }
 
   private renderDiary(): void {
@@ -1801,6 +2715,7 @@ export class GameUI {
   }
 
   showDungeonResult(result: DungeonResultSummary): void {
+    this.dungeon = null;
     this.lastResult = result;
     this.modal = 'result';
     this.modalBusy = false;
@@ -1835,6 +2750,7 @@ export class GameUI {
               <strong>${escapeHtml(member.name)}${member.id === this.party!.leaderId ? ' <span class="crown">♛</span>' : ''}</strong>
               <span class="lv">${escapeHtml(role.name)} · Nv. ${member.level}</span>
             </div>
+            <div class="party-map-line">${escapeHtml(getMap(member.mapId)?.name ?? member.mapId)}</div>
             <div class="bar hp"><span class="${hpClass(member.hp, member.maxHp)}" style="width:${hpPct}%"></span></div>
             <div class="party-member-foot"><span>${member.hp}/${member.maxHp}${member.downed ? ' · CAÍDO' : ''}</span><span class="party-chips">${chips}</span></div>
           </div>`;
@@ -1851,10 +2767,16 @@ export class GameUI {
     }
     const altarPct = dungeon.altar ? Math.round((dungeon.altar.hp / Math.max(1, dungeon.altar.maxHp)) * 100) : 0;
     const boss = dungeon.bossSpawnId ? `<span class="boss-tag">JEFE: ${escapeHtml(dungeon.bossName ?? '')}</span>` : '';
+    const portal = dungeon.portal
+      ? dungeon.portal.open
+        ? ` · <strong>portal abierto: ${dungeon.portal.waiting}/${dungeon.portal.required} en runas</strong>`
+        : ' · portal sellado'
+      : '';
     summary.classList.remove('hidden');
     summary.innerHTML = `
-      <div class="dungeon-info"><strong>${escapeHtml(dungeon.name)}</strong>${boss}</div>
-      <div class="dungeon-line">Oleada <strong>${dungeon.wave}/${dungeon.totalWaves}</strong>${dungeon.nextWaveInMs !== null ? ` · próxima en ${(dungeon.nextWaveInMs / 1000).toFixed(0)} s` : ''} · enemigos <strong>${dungeon.enemiesLeft}</strong></div>
+      <div class="dungeon-info"><strong>${escapeHtml(dungeon.name)}</strong> · <span>${escapeHtml(dungeon.floorName)}</span>${boss}</div>
+      <div class="dungeon-line">Nivel <strong>${dungeon.floor}/${dungeon.totalFloors}</strong> · Oleada <strong>${dungeon.wave}/${dungeon.totalWaves}</strong>${dungeon.nextWaveInMs !== null ? ` · próxima en ${(dungeon.nextWaveInMs / 1000).toFixed(0)} s` : ''} · enemigos <strong>${dungeon.enemiesLeft}</strong> · runas <strong>${dungeon.puzzle.collected}/${dungeon.puzzle.total}</strong>${portal} · tiempo <strong>${Math.max(0, Math.floor((dungeon.timeLeftMs ?? 0) / 60000))}:${String(Math.floor(((dungeon.timeLeftMs ?? 0) % 60000) / 1000)).padStart(2, '0')}</strong></div>
+      <div class="dungeon-line"><strong>${escapeHtml(dungeon.puzzle.title)}</strong>: ${escapeHtml(dungeon.puzzle.hint)}</div>
       ${dungeon.altar ? `<div class="stat-row"><span class="stat-label">ALTAR</span><div class="bar altar"><span style="width:${altarPct}%"></span></div><span class="stat-num">${dungeon.altar.hp}/${dungeon.altar.maxHp}</span></div>` : ''}`;
   }
 
@@ -1959,37 +2881,42 @@ export class GameUI {
     const profile = this.profile;
     if (!profile) return;
     const card = this.byId('dungeon-card');
-    const dungeonId = DUNGEON_IDS[0];
+    const dungeonId = DUNGEONS[this.selectedDungeonId] ? this.selectedDungeonId : DUNGEON_IDS[0];
     const def = getDungeon(dungeonId)!;
     const party = this.party;
     const levels = party ? party.members.filter((m) => m.online).map((m) => m.level) : [profile.level];
     const average = levels.length > 0 ? levels.reduce((a, b) => a + b, 0) / levels.length : profile.level;
     const scaling = dungeonScaling(def, Math.max(1, party?.members.filter((m) => m.online).length ?? 1), average);
     const inDungeon = Boolean(this.dungeon);
+    const isAdmin = Boolean(profile.admin);
     const memberList = party
       ? party.members
           .map((member) => {
             const role = ROLES[member.role];
-            return `<div class="party-row"><div class="party-row-main"><strong>${escapeHtml(member.name)}${member.id === party.leaderId ? ' ♛' : ''}</strong><span class="lv">${escapeHtml(role.name)} · Nv. ${member.level}</span></div><div class="party-row-actions">${member.online ? '' : '<span class="status-badge">Desconectado</span>'}</div></div>`;
+            return `<div class="party-row"><div class="party-row-main"><strong>${escapeHtml(member.name)}${member.id === party.leaderId ? ' ?' : ''}</strong><span class="lv">${escapeHtml(role.name)} · Nv. ${member.level}</span></div><div class="party-row-actions">${member.online ? '' : '<span class="status-badge">Desconectado</span>'}</div></div>`;
           })
           .join('')
-      : '<p class="empty-note">No tienes party. Crea una con P e invita a otros héroes.</p>';
+      : isAdmin
+        ? '<p class="empty-note">Modo administrador: puedes entrar solo, sin party y sin requisitos de nivel.</p>'
+        : '<p class="empty-note">No tienes party. Crea una con P e invita a otros héroes.</p>';
     const onlineMembers = party ? party.members.filter((m) => m.online) : [];
     const lowMember = onlineMembers.some((m) => m.level < def.requiredLevel);
-    const canStart = Boolean(party) && onlineMembers.length >= def.minParty && !inDungeon && profile.level >= def.requiredLevel;
+    const canStart = !inDungeon && (isAdmin || (Boolean(party) && onlineMembers.length >= def.minParty && profile.level >= def.requiredLevel));
     const blockedReason = inDungeon
       ? 'Ya estás en la incursión'
-      : !party || onlineMembers.length < def.minParty
-        ? `Necesitas una party de ${def.minParty} o más`
-        : profile.level < def.requiredLevel
-          ? `Necesitas nivel ${def.requiredLevel}`
-          : lowMember
-            ? `Todo el grupo necesita nivel ${def.requiredLevel}`
-            : 'No se puede entrar ahora';
+      : isAdmin
+        ? 'No se puede entrar ahora'
+        : !party || onlineMembers.length < def.minParty
+          ? `Necesitas una party de ${def.minParty} o más`
+          : profile.level < def.requiredLevel
+            ? `Necesitas nivel ${def.requiredLevel}`
+            : lowMember
+              ? `Todo el grupo necesita nivel ${def.requiredLevel}`
+              : 'No se puede entrar ahora';
     card.innerHTML = `
       <div class="modal-head">
         <div>
-          <p class="eyebrow">CAPITÁN DORN · DEFENSA DE VILLA RAÍZ</p>
+          <p class="eyebrow">MAZMORRA DE LA ZONA · ${escapeHtml(def.name)}</p>
           <h2 id="dungeon-title">${escapeHtml(def.name)}</h2>
         </div>
         <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
@@ -2000,11 +2927,12 @@ export class GameUI {
         <span class="lv">Party: <strong>${def.minParty}–${def.maxParty}</strong> (recomendado ${def.recommendedParty})</span>
         <span class="lv">Dificultad estimada: <strong>${scaling.label}</strong></span>
         <span class="lv">Enemigos: <strong>Nv. ${scaling.enemyLevel}</strong> · vida ×${scaling.enemyHpMultiplier.toFixed(2).replace('.', ',')} · daño ×${scaling.enemyDamageMultiplier.toFixed(2).replace('.', ',')}</span>
+        <span class="lv">Oleadas: <strong>${def.waves.length}</strong> · Jefe final: <strong>${escapeHtml(def.boss.name)} Nv. ${def.boss.level}</strong></span>
       </div>
       <div class="party-list">${memberList}</div>
       <div class="shop-actions">
         <button type="button" class="btn primary big" data-dungeon-enter="${def.id}" ${canStart && !this.modalBusy ? '' : 'disabled'} ${inDungeon ? 'title="Ya estás dentro de la incursión"' : ''}>
-          ${canStart ? 'Entrar en la Defensa' : blockedReason}
+          ${canStart ? (isAdmin && !party ? 'Entrar solo (admin)' : 'Entrar en la Defensa') : blockedReason}
         </button>
       </div>
       <p class="reg-note">Al entrar, todo el grupo se teletransporta a la arena con la vida al máximo. Si caes, pierdes un 10 % de la XP del nivel actual y esperas a que el Clérigo te resucite o al final de la incursión.</p>`;
@@ -2023,8 +2951,12 @@ export class GameUI {
       <h2 id="result-title">${win ? '¡Villa Raíz sigue en pie!' : 'La defensa ha caído…'}</h2>
       <div class="result-stats">
         <span class="lv">Oleadas: <strong>${result.wavesCleared}/${result.totalWaves}</strong></span>
+        ${result.floorsCleared !== undefined ? `<span class="lv">Niveles superados: <strong>${result.floorsCleared}</strong></span>` : ''}
+        ${result.discoveries !== undefined ? `<span class="lv">Descubrimientos: <strong>${result.discoveries}</strong></span>` : ''}
+        ${result.synergyBonus ? `<span class="lv">Sinergia de clases: <strong>+${Math.round(result.synergyBonus * 100)} %</strong></span>` : ''}
         <span class="lv">Bajas enemigas: <strong>${result.kills}</strong></span>
         ${result.altarRatio !== null ? `<span class="lv">Altar: <strong>${Math.round(result.altarRatio * 100)} %</strong></span>` : ''}
+        <span class="lv">Sello de runas: <strong>${result.puzzleSolved ? 'Completado' : 'Incompleto'}</strong></span>
         <span class="lv">Duración: <strong>${formatSeconds(result.durationMs)}</strong></span>
       </div>
       ${win ? `<div class="result-rewards">
@@ -2106,26 +3038,31 @@ export class GameUI {
   private creatureRow(creature: CreatureInstance, inTeam: boolean): string {
     const species = SPECIES[creature.speciesId];
     const need = xpToNext(creature.level);
-    const disabled = this.modalBusy || (!inTeam && (this.profile?.team.length ?? 0) >= MAX_TEAM_SIZE);
-    const title = !inTeam && (this.profile?.team.length ?? 0) >= MAX_TEAM_SIZE ? 'Equipo lleno (3/3): guarda una criatura antes' : '';
-    const action = inTeam
+    const fallen = Boolean(creature.fallen);
+    const reviveItems = this.profile?.reviveItems ?? 0;
+    const teamFull = !inTeam && (this.profile?.team.length ?? 0) >= MAX_TEAM_SIZE;
+    const disabled = this.modalBusy || teamFull;
+    const title = teamFull ? `Equipo lleno (${MAX_TEAM_SIZE}/${MAX_TEAM_SIZE}): guarda una criatura antes` : '';
+    const reviveAction = fallen
+      ? `<button type="button" class="btn gold small" data-revive-creature="${escapeHtml(creature.id)}" ${this.modalBusy || reviveItems < 1 ? 'disabled' : ''} title="${reviveItems < 1 ? 'Necesitas un objeto de revivir. Cómpralos en el Bazar o visita a un curandero de ciudad.' : 'Revivir usando 1 objeto de revivir'}">Revivir (${reviveItems})</button>`
+      : '';
+    const moveAction = inTeam
       ? `<button type="button" class="btn small" data-team-unequip="${escapeHtml(creature.id)}" ${this.modalBusy ? 'disabled' : ''}>Guardar en mochila</button>`
       : `<button type="button" class="btn primary small" data-team-equip="${escapeHtml(creature.id)}" ${disabled ? 'disabled' : ''} title="${escapeHtml(title)}">Equipar</button>`;
     return `
-      <article class="creature-row ${inTeam ? 'in-team' : ''}">
+      <article class="creature-row ${inTeam ? 'in-team' : ''} ${fallen ? 'fallen' : ''}">
         <div class="creature-art"><img src="${creatureSprite(species.id)}" alt="" /></div>
         <div class="creature-main">
           <div class="creature-head">
             <strong>${escapeHtml(creature.name)}</strong>
             <span class="lv">Nv. ${creature.level}</span>
-            <span class="type-chip type-${species.type}">${TYPE_LABEL[species.type]}</span>
-            <span class="role-chip role-${roleClass(species.role)}">${ROLE_LABEL[species.role]}</span>
+            ${fallen ? '<span class="role-chip fallen-chip">Caído</span>' : `<span class="type-chip type-${species.type}">${TYPE_LABEL[species.type]}</span><span class="role-chip role-${roleClass(species.role)}">${ROLE_LABEL[species.role]}</span>`}
           </div>
-          <p class="creature-skill"><b>${escapeHtml(species.skill.name)}:</b> ${escapeHtml(species.skill.description)}</p>
+          <p class="creature-skill">${fallen ? '<b>Caída:</b> no puede actuar ni ser invocada hasta revivirla.' : `<b>${escapeHtml(species.skill.name)}:</b> ${escapeHtml(species.skill.description)}`}</p>
           <div class="bar xp thin"><span style="width:${Math.round((creature.xp / need) * 100)}%"></span></div>
           <div class="tiny-line"><span>XP</span><span>${creature.xp}/${need}</span></div>
         </div>
-        <div class="creature-action">${action}</div>
+        <div class="creature-action">${reviveAction}${moveAction}</div>
       </article>`;
   }
 
@@ -2133,6 +3070,100 @@ export class GameUI {
     const profile = this.profile;
     if (!profile) return;
     const container = this.byId('backpack-content');
+    const tabs = `
+      <div class="backpack-tabs" role="tablist" aria-label="Contenido de la mochila">
+        <button type="button" class="backpack-tab ${this.backpackTab === 'items' ? 'active' : ''}" data-backpack-tab="items" role="tab" aria-selected="${this.backpackTab === 'items'}">Objetos</button>
+        <button type="button" class="backpack-tab ${this.backpackTab === 'companions' ? 'active' : ''}" data-backpack-tab="companions" role="tab" aria-selected="${this.backpackTab === 'companions'}">Compañeros</button>
+      </div>`;
+
+    if (this.backpackTab === 'items') {
+      const potions = profile.potions ?? 0;
+      const maps = profile.returnMaps ?? 0;
+      const reviveItems = profile.reviveItems ?? 0;
+      const currentMap = getMap(profile.mapId);
+      const inDungeon = currentMap?.kind === 'dungeon';
+      const inTown = profile.mapId === 'villa-raiz';
+      const canUsePotion = potions > 0 && profile.hp < profile.maxHp;
+      const canUseMap = maps > 0 && !inDungeon && !inTown;
+      const fallenCreatures = [...profile.team, ...profile.box].filter((c) => c.fallen);
+      const fallenHtml = fallenCreatures
+        .map(
+          (creature) => `
+            <article class="creature-row fallen">
+              <div class="creature-art"><img src="${creatureSprite(creature.speciesId)}" alt="" /></div>
+              <div class="creature-main">
+                <div class="creature-head">
+                  <strong>${escapeHtml(creature.name)}</strong>
+                  <span class="lv">Nv. ${creature.level}</span>
+                  <span class="role-chip fallen-chip">Caído</span>
+                </div>
+                <p class="creature-skill">${profile.team.some((c) => c.id === creature.id) ? 'Está en tu equipo activo.' : 'Está guardado en la mochila.'}</p>
+              </div>
+              <div class="creature-action">
+                <button type="button" class="btn gold small" data-revive-creature="${escapeHtml(creature.id)}" ${this.modalBusy || reviveItems < 1 ? 'disabled' : ''}>Revivir (${reviveItems})</button>
+              </div>
+            </article>`,
+        )
+        .join('');
+      container.innerHTML = `
+        ${tabs}
+        <section class="backpack-section">
+          <h3 class="section-title">Objetos <span>Consumibles, recursos y mapas</span></h3>
+          <div class="item-grid">
+            <article class="item-card">
+              <div class="item-icon"><span class="potion-icon" aria-hidden="true">+</span></div>
+              <div class="item-main">
+                <strong>Pociones</strong>
+                <span class="item-count">${potions}</span>
+                <p>Curan un 25 % de tu vida máxima (mínimo 20). Tecla H.</p>
+              </div>
+              <div class="item-action"><button type="button" class="btn primary small" data-use-potion ${canUsePotion ? '' : 'disabled'}>${potions < 1 ? 'Sin pociones' : profile.hp >= profile.maxHp ? 'Vida completa' : 'Usar poción'}</button></div>
+            </article>
+            <article class="item-card">
+              <div class="item-icon"><span class="map-icon" aria-hidden="true">M</span></div>
+              <div class="item-main">
+                <strong>Mapas de regreso</strong>
+                <span class="item-count">${maps}</span>
+                <p>Teletransporta al instante a Villa Raíz. No funciona dentro de una mazmorra.</p>
+              </div>
+              <div class="item-action"><button type="button" class="btn primary small" data-use-return-map ${canUseMap ? '' : 'disabled'}>${maps < 1 ? 'Sin mapas' : inDungeon ? 'En mazmorra' : inTown ? 'Ya estás en Villa' : 'Volver a Villa'}</button></div>
+            </article>
+            <article class="item-card">
+              <div class="item-icon"><span class="potion-icon" aria-hidden="true">R</span></div>
+              <div class="item-main">
+                <strong>Revivir</strong>
+                <span class="item-count">${reviveItems}</span>
+                <p>Revive a un animal caído. Úsalo desde la pestaña Compañeros; en el curandero de cualquier ciudad reviven todos gratis. Se compran en el Bazar.</p>
+              </div>
+              <div class="item-action"><button type="button" class="btn primary small" data-backpack-tab="companions">${reviveItems < 1 ? 'Ver compañeros' : 'Elegir animal'}</button></div>
+            </article>
+            <article class="item-card">
+              <div class="item-icon"><span class="ball-icon" aria-hidden="true"></span></div>
+              <div class="item-main">
+                <strong>Animabolas</strong>
+                <span class="item-count">${profile.animabolas}</span>
+                <p>Se lanzan a animales debilitados (≤50 % de vida) para capturarlos.</p>
+              </div>
+              <div class="item-action"><span class="item-hint">Se compran en el Bazar</span></div>
+            </article>
+            <article class="item-card">
+              <div class="item-icon"><span class="essence-icon" aria-hidden="true">✦</span></div>
+              <div class="item-main">
+                <strong>Esencias de caza</strong>
+                <span class="item-count">${profile.essences}</span>
+                <p>Se usan junto a monedas para mejorar tu arma en las forjas.</p>
+              </div>
+              <div class="item-action"><span class="item-hint">Material de forja</span></div>
+            </article>
+          </div>
+        </section>
+        <section class="backpack-section">
+          <h3 class="section-title">Revivir animal <span>Tienes ${reviveItems} objeto${reviveItems === 1 ? '' : 's'} · elige a cuál revivir</span></h3>
+          ${fallenCreatures.length > 0 ? `<div class="creature-list">${fallenHtml}</div>` : '<p class="empty-note">No hay animales caídos. Si una criatura invocada muere, aparecerá aquí para que puedas revivirla.</p>'}
+        </section>`;
+      return;
+    }
+
     const team = [...profile.team].sort((a, b) => (a.teamSlot ?? 0) - (b.teamSlot ?? 0));
     const teamHtml =
       team.length > 0
@@ -2143,12 +3174,13 @@ export class GameUI {
         ? profile.box.map((c) => this.creatureRow(c, false)).join('')
         : '<p class="empty-note">La mochila está vacía. Debilita criaturas salvajes y captúralas con animabolas.</p>';
     container.innerHTML = `
+      ${tabs}
       <section class="backpack-section">
         <h3 class="section-title">Equipo activo <span>${team.length}/${MAX_TEAM_SIZE} · sus habilidades actúan solas</span></h3>
         <div class="creature-list">${teamHtml}</div>
       </section>
       <section class="backpack-section">
-        <h3 class="section-title">Mochila <span>${profile.box.length} criatura${profile.box.length === 1 ? '' : 's'} · sin habilidad activa</span></h3>
+        <h3 class="section-title">Compañeros guardados <span>${profile.box.length} criatura${profile.box.length === 1 ? '' : 's'} · sin habilidad activa</span></h3>
         <div class="creature-list box-list">${boxHtml}</div>
       </section>`;
   }
@@ -2166,6 +3198,24 @@ export class GameUI {
           Comprar ${pack.quantity} animabola${pack.quantity === 1 ? '' : 's'} · ${pack.cost} monedas
         </button>`;
       }).join('');
+      const potionPacks = POTION_PACKS.map((pack) => {
+        const canAfford = profile.money >= pack.cost;
+        return `<button type="button" class="btn ${pack.quantity === 1 ? 'primary' : 'gold'} shop-buy" data-buy-potions="${pack.quantity}" ${this.modalBusy || !canAfford ? 'disabled' : ''}>
+          Comprar ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} · ${pack.cost} monedas
+        </button>`;
+      }).join('');
+      const mapPacks = RETURN_MAP_PACKS.map((pack) => {
+        const canAfford = profile.money >= pack.cost;
+        return `<button type="button" class="btn ${pack.quantity === 1 ? 'primary' : 'gold'} shop-buy" data-buy-maps="${pack.quantity}" ${this.modalBusy || !canAfford ? 'disabled' : ''}>
+          Comprar ${pack.quantity} mapa${pack.quantity === 1 ? '' : 's'} de regreso — ${pack.cost} monedas
+        </button>`;
+      }).join('');
+      const revivePacks = REVIVE_ITEM_PACKS.map((pack) => {
+        const canAfford = profile.money >= pack.cost;
+        return `<button type="button" class="btn ${pack.quantity === 1 ? 'primary' : 'gold'} shop-buy" data-buy-revives="${pack.quantity}" ${this.modalBusy || !canAfford ? 'disabled' : ''}>
+          Comprar ${pack.quantity} revivir${pack.quantity === 1 ? '' : 'es'} — ${pack.cost} monedas
+        </button>`;
+      }).join('');
       card.innerHTML = `
         <div class="modal-head">
           <div><p class="eyebrow">BAZAR DE VILLA RAÍZ</p><h2 id="shop-title">Tendero Tilo</h2></div>
@@ -2175,9 +3225,9 @@ export class GameUI {
         <div class="shop-grid">
           <div class="shop-art"><img src="/assets/npc_merchant.png" alt="Tendero Tilo" /></div>
           <div class="shop-info">
-            <div class="shop-balance"><span class="coin" aria-hidden="true"></span> <strong>${profile.money}</strong> monedas · <span class="ball-icon" aria-hidden="true"></span> <strong>${profile.animabolas}</strong> animabolas</div>
-            <div class="shop-actions">${packs}</div>
-            <p class="reg-note">Las animabolas se consumen en cada intento de captura, acierte o falle. Consigue monedas cazando y entregando misiones.</p>
+            <div class="shop-balance"><span class="coin" aria-hidden="true"></span> <strong>${profile.money}</strong> monedas · <span class="ball-icon" aria-hidden="true"></span> <strong>${profile.animabolas}</strong> animabolas · <span class="potion-icon" aria-hidden="true">+</span> <strong>${profile.potions ?? 0}</strong> pociones · <span class="map-icon" aria-hidden="true">M</span> <strong>${profile.returnMaps ?? 0}</strong> mapas · <span class="potion-icon" aria-hidden="true">R</span> <strong>${profile.reviveItems ?? 0}</strong> revivir</div>
+            <div class="shop-actions">${packs}${potionPacks}${mapPacks}${revivePacks}</div>
+            <p class="reg-note">Las animabolas se consumen en cada intento de captura, acierte o falle. Las pociones curan un 25 % de tu vida máxima (tecla H) y también caen como botín de los animales. Los mapas de regreso te llevan al instante a Villa Raíz desde cualquier mapa del mundo. Los objetos de revivir devuelven a la vida a un animal caído; en el curandero de cualquier ciudad puedes revivirlos a todos gratis.</p>
           </div>
         </div>`;
       return;
@@ -2203,6 +3253,7 @@ export class GameUI {
             <span class="lv">Nivel ${profile.weaponLevel} / ${MAX_WEAPON_LEVEL}</span>
             <span>Daño base: <strong>${currentDamage}</strong>${atMax ? '' : ` → <strong>${nextDamage}</strong>`}</span>
             <span>Enfoque: <strong>${escapeHtml(weapon.focus)}</strong></span>
+            <span>Bono de forja: <strong>+${Math.round((profile.weaponLevel - 1) * 12)} %</strong> a todos tus ataques (básico, habilidades e invocaciones).</span>
           </div>
           <div class="shop-balance">
             <span class="coin" aria-hidden="true"></span> <strong>${profile.money}</strong> / ${cost ? cost.coins : '—'} monedas ·
@@ -2215,7 +3266,7 @@ export class GameUI {
               ${atMax ? 'Arma al nivel máximo' : cost ? `Mejorar arma · ${cost.coins} monedas + ${cost.essences} esencias` : 'Arma al nivel máximo'}
             </button>`}
           </div>
-          <p class="reg-note">Las esencias ✦ se obtienen al derrotar o capturar animales en cualquier mapa. Las mejoras sólo están disponibles en las forjas de Bosque de Musgo y Lago Espejo.</p>
+            <p class="reg-note">Las esencias ✦ se obtienen al derrotar o capturar animales en cualquier mapa. Las mejoras sólo están disponibles en las forjas de Bosque de Musgo y Lago Espejo. Lleva pociones (tecla H): curan un 25 % de tu vida.</p>
         </div>
       </div>`;
   }

@@ -1,8 +1,11 @@
 import Phaser from 'phaser';
 import {
   ROLES,
+  SECONDARY_ATTACK_COOLDOWN_MS,
+  SECONDARY_ATTACK_LEVEL,
   SPECIES,
   TILE_INDEX,
+  TILE_LEGEND,
   TILE_SIZE,
   WEAPONS,
   activeHotbarSkills,
@@ -10,6 +13,8 @@ import {
   exitAt,
   fieldCaptureChance,
   getMap,
+  getSkill,
+  getTheme,
   isAdjacent,
   isWalkable,
   offsetTile,
@@ -17,8 +22,10 @@ import {
   type ActiveEffectKind,
   type AttackHit,
   type Direction,
+  type DungeonStateSnapshot,
   type SpecialAttackPattern,
   type Gender,
+  type GameMapDef,
   type MapId,
   type NodeState,
   type PlayerProfile,
@@ -34,6 +41,7 @@ import {
   type InteractTarget,
 } from '../bridge';
 import { baseFrame, playerTexture, walkAnimKey, wildAnimKey } from './BootScene';
+import { normalizeKeybindKey } from '../keybinds';
 
 const STEP_MS = 155;
 const WILD_STEP_MS = 240;
@@ -77,6 +85,8 @@ interface WildView {
   hp: number;
   maxHp: number;
   aggro: boolean;
+  boss: boolean;
+  scale: number;
   container: Phaser.GameObjects.Container;
   sprite: Phaser.GameObjects.Sprite;
   label: Phaser.GameObjects.Text;
@@ -102,6 +112,7 @@ interface AttackPayload {
   playerId: string;
   weapon: WeaponId;
   dir: Direction;
+  secondary?: boolean;
   hits: AttackHit[];
 }
 
@@ -127,6 +138,8 @@ interface SummonSnapshotPayload {
   id: string;
   ownerId: string;
   speciesId: SpeciesId;
+  name: string;
+  level: number;
   x: number;
   y: number;
   hp: number;
@@ -188,10 +201,38 @@ export class WorldScene extends Phaser.Scene {
   private readonly wildViews = new Map<string, WildView>();
   private readonly summonViews = new Map<string, SummonView>();
   private readonly nodeViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly runeViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly runeLabelViews = new Map<string, Phaser.GameObjects.Text>();
+  private readonly portalViews = new Map<string, Phaser.GameObjects.Image>();
 
   private currentTarget: InteractTarget | null = null;
   private currentTargetSig = '';
   private promptHidden = true;
+  private lastRemoteClickId: string | null = null;
+  private lastRemoteClickAt = 0;
+  private readonly pressedKeys = new Set<string>();
+  private keyQueue: string[] = [];
+
+  private readonly onDomKeyDown = (event: KeyboardEvent): void => {
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = normalizeKeybindKey(event.key);
+    const binds = this.bridge.getSkillKeybinds();
+    if (!Object.values(binds).includes(key)) return;
+    if (this.bridge.isWorldLocked()) return;
+    event.preventDefault();
+    if (!this.pressedKeys.has(key)) {
+      this.pressedKeys.add(key);
+      if (!event.repeat) this.keyQueue.push(key);
+    }
+  };
+
+  private readonly onDomKeyUp = (event: KeyboardEvent): void => {
+    this.pressedKeys.delete(normalizeKeybindKey(event.key));
+  };
 
   constructor() {
     super('World');
@@ -216,12 +257,20 @@ export class WorldScene extends Phaser.Scene {
         d: add(Phaser.Input.Keyboard.KeyCodes.D),
         attack: add(Phaser.Input.Keyboard.KeyCodes.SPACE),
         attackJ: add(Phaser.Input.Keyboard.KeyCodes.J),
+        secondaryAttack: add(Phaser.Input.Keyboard.KeyCodes.R),
         interact: add(Phaser.Input.Keyboard.KeyCodes.E),
         one: add(Phaser.Input.Keyboard.KeyCodes.ONE),
         two: add(Phaser.Input.Keyboard.KeyCodes.TWO),
         three: add(Phaser.Input.Keyboard.KeyCodes.THREE),
         four: add(Phaser.Input.Keyboard.KeyCodes.FOUR),
         five: add(Phaser.Input.Keyboard.KeyCodes.FIVE),
+        six: add(Phaser.Input.Keyboard.KeyCodes.SIX),
+        seven: add(Phaser.Input.Keyboard.KeyCodes.SEVEN),
+        eight: add(Phaser.Input.Keyboard.KeyCodes.EIGHT),
+        nine: add(Phaser.Input.Keyboard.KeyCodes.NINE),
+        zero: add(Phaser.Input.Keyboard.KeyCodes.ZERO),
+        z: add(Phaser.Input.Keyboard.KeyCodes.Z),
+        x: add(Phaser.Input.Keyboard.KeyCodes.X),
       };
     }
 
@@ -243,8 +292,11 @@ export class WorldScene extends Phaser.Scene {
     this.bus.on(EVENTS.abilityCast, this.handleAbilityCast, this);
     this.bus.on(EVENTS.summonSpawned, this.handleSummonSpawned, this);
     this.bus.on(EVENTS.summonRemoved, this.handleSummonRemoved, this);
+    this.bus.on(EVENTS.summonMoved, this.handleSummonMoved, this);
     this.bus.on(EVENTS.summonAttacked, this.handleSummonAttacked, this);
     this.bus.on(EVENTS.captureResult, this.handleCaptureResult, this);
+    this.bus.on(EVENTS.levelUp, this.handleLevelUp, this);
+    this.bus.on(EVENTS.dungeonState, this.handleDungeonState, this);
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleScaleResize, this);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -266,10 +318,18 @@ export class WorldScene extends Phaser.Scene {
       this.bus.off(EVENTS.abilityCast, this.handleAbilityCast, this);
       this.bus.off(EVENTS.summonSpawned, this.handleSummonSpawned, this);
       this.bus.off(EVENTS.summonRemoved, this.handleSummonRemoved, this);
+      this.bus.off(EVENTS.summonMoved, this.handleSummonMoved, this);
       this.bus.off(EVENTS.summonAttacked, this.handleSummonAttacked, this);
       this.bus.off(EVENTS.captureResult, this.handleCaptureResult, this);
+      this.bus.off(EVENTS.levelUp, this.handleLevelUp, this);
+      this.bus.off(EVENTS.dungeonState, this.handleDungeonState, this);
       this.scale.off(Phaser.Scale.Events.RESIZE, this.handleScaleResize, this);
+      window.removeEventListener('keydown', this.onDomKeyDown);
+      window.removeEventListener('keyup', this.onDomKeyUp);
     });
+
+    window.addEventListener('keydown', this.onDomKeyDown);
+    window.addEventListener('keyup', this.onDomKeyUp);
 
     this.cameras.main.setBackgroundColor('#17261f');
     const room = this.bridge.getRoom();
@@ -300,21 +360,38 @@ export class WorldScene extends Phaser.Scene {
       this.bridge.interact(this.currentTarget);
     }
 
-    const attackHeld = this.keys.attack.isDown || this.keys.attackJ.isDown;
-    if (attackHeld && !local.moving && !local.traveling && this.time.now >= local.nextAttackAt) {
-      this.tryAttack(local.dir);
-    }
-
-    // Habilidades activas: teclas 1–5 según la barra de la clase.
     const profile = this.bridge.getLocalPlayer();
-    if (profile) {
-      const abilityKeys = [this.keys.one, this.keys.two, this.keys.three, this.keys.four, this.keys.five];
-      const hotbar = activeHotbarSkills(profile.role);
-      for (let slot = 0; slot < abilityKeys.length; slot++) {
-        if (!Phaser.Input.Keyboard.JustDown(abilityKeys[slot])) continue;
-        const skill = hotbar[slot];
-        if (skill) this.bridge.castAbility(skill.id, local.dir);
+    const binds = this.bridge.getSkillKeybinds();
+    const skillsByKey = new Map<string, string[]>();
+    for (const [skillId, key] of Object.entries(binds)) {
+      if (!key) continue;
+      const list = skillsByKey.get(key) ?? [];
+      list.push(skillId);
+      skillsByKey.set(key, list);
+    }
+    for (const key of this.keyQueue) {
+      const skillIds = skillsByKey.get(key) ?? [];
+      for (const skillId of skillIds) {
+        if (skillId === 'ataque-primario') continue;
+        const def = getSkill(skillId);
+        if (!def) continue;
+        if (profile && profile.level < def.unlockLevel) {
+          this.bridge.interact({ kind: 'info', label: `«${def.name}» se desbloquea en el nivel ${def.unlockLevel}` });
+          continue;
+        }
+        this.bridge.castAbility(skillId, local.dir);
       }
+    }
+    this.keyQueue.length = 0;
+    const primaryKey = Object.entries(binds).find(([skillId]) => skillId === 'ataque-primario')?.[1];
+    if (
+      primaryKey &&
+      this.pressedKeys.has(primaryKey) &&
+      !local.moving &&
+      !local.traveling &&
+      this.time.now >= local.nextAttackAt
+    ) {
+      this.tryAttack(local.dir);
     }
 
     this.refreshPrompt();
@@ -429,6 +506,17 @@ export class WorldScene extends Phaser.Scene {
     this.playAttackEffect(profile.id, profile.weapon, dir, local.x, local.y);
   }
 
+  private trySecondaryAttack(dir: Direction): void {
+    const local = this.local;
+    const profile = this.bridge.getLocalPlayer();
+    if (!local || !profile) return;
+    const weapon = WEAPONS[profile.weapon];
+    local.nextAttackAt = this.time.now + Math.max(weapon.cooldownMs, SECONDARY_ATTACK_COOLDOWN_MS) + 15;
+    if (local.dir !== dir) this.faceLocal(dir);
+    this.bridge.sendSecondaryAttack(dir);
+    this.playSecondaryAttackEffect(profile.id);
+  }
+
   /* ---------------------------------- Mundo ---------------------------------- */
 
   private tilePosition(x: number, y: number): { x: number; y: number } {
@@ -466,6 +554,9 @@ export class WorldScene extends Phaser.Scene {
     this.wildViews.clear();
     this.summonViews.clear();
     this.nodeViews.clear();
+    this.runeViews.clear();
+    this.runeLabelViews.clear();
+    this.portalViews.clear();
     this.currentTarget = null;
     this.currentTargetSig = '';
     this.mapId = null;
@@ -486,13 +577,33 @@ export class WorldScene extends Phaser.Scene {
     this.mapId = room.mapId;
     this.channel = room.channel;
     const map = getMap(room.mapId);
+    const isDungeon = map.kind === 'dungeon';
 
+    const dungeonTheme = isDungeon ? getTheme(map.theme) ?? getTheme('dungeon-infierno')! : null;
+    if (dungeonTheme) this.ensureDungeonTileset(dungeonTheme.id, dungeonTheme.palette);
+    const palette = isDungeon && dungeonTheme
+      ? { background: dungeonTheme.palette.background, tint: 0xffffff }
+      : this.mapPalette(map.id);
+    const tilesetKey = isDungeon && dungeonTheme ? `dungeon_tileset_${dungeonTheme.id}` : 'tileset';
     const data = map.tiles.map((row) => row.map((ch) => TILE_INDEX[ch]));
     const tilemap = this.make.tilemap({ data, tileWidth: TILE_SIZE, tileHeight: TILE_SIZE });
-    const tileset = tilemap.addTilesetImage('tileset', 'tileset', TILE_SIZE, TILE_SIZE, 0, 0);
+    const tileset = tilemap.addTilesetImage(tilesetKey, tilesetKey, TILE_SIZE, TILE_SIZE, 0, 0);
     if (tileset) {
       const layer = tilemap.createLayer(0, tileset, 0, 0);
       layer?.setDepth(0);
+      if (layer && !isDungeon) layer.setTint(palette.tint);
+    }
+    if (isDungeon && dungeonTheme) {
+      this.cameras.main.setBackgroundColor(dungeonTheme.palette.background);
+      // Oscuridad de la arena con el color de acento de su tema.
+      const shade = parseInt(dungeonTheme.palette.background.replace('#', ''), 16);
+      this.add
+        .rectangle(0, 0, map.width * TILE_SIZE, map.height * TILE_SIZE, Number.isFinite(shade) ? shade : 0x050208, 0.2)
+        .setOrigin(0)
+        .setDepth(1);
+      this.addDungeonAtmosphere(map, dungeonTheme.palette.accent);
+    } else {
+      this.cameras.main.setBackgroundColor(palette.background);
     }
 
     for (const npc of map.npcs) {
@@ -528,7 +639,372 @@ export class WorldScene extends Phaser.Scene {
     camera.setBounds(0, 0, map.width * TILE_SIZE, map.height * TILE_SIZE);
     camera.setZoom(this.cameraZoom());
     camera.startFollow(this.local!.container, true, 0.18, 0.18);
-    camera.fadeIn(240, 12, 20, 17);
+    if (isDungeon) camera.fadeIn(420, 0, 0, 0);
+    else camera.fadeIn(240, 12, 20, 17);
+  }
+
+  /** Paleta propia de cada mapa: fondo y tinte del tileset para diferenciar zonas. */
+  private mapPalette(mapId: MapId): { background: string; tint: number } {
+    const palettes: Partial<Record<MapId, { background: string; tint: number }>> = {
+      'villa-raiz': { background: '#1a241c', tint: 0xffe4c0 },
+      'ruta-1': { background: '#1f2814', tint: 0xffd7a0 },
+      'bosque-de-musgo': { background: '#0b1f17', tint: 0xa8e0c0 },
+      'lago-espejo': { background: '#0a1824', tint: 0xb8dcff },
+      'claro-tranquilo': { background: '#1a1c2a', tint: 0xffe0f2 },
+      'caverna-de-musgo': { background: '#0a140c', tint: 0xb0c890 },
+      'caverna-de-cristal': { background: '#06121e', tint: 0xa8d8ff },
+      'abismo-de-raiz': { background: '#100a18', tint: 0xb090c8 },
+      'corazon-del-abismo': { background: '#180808', tint: 0xd88080 },
+      'galeria-de-obsidiana': { background: '#06080e', tint: 0x8090b0 },
+      'trono-de-las-sombras': { background: '#0a0612', tint: 0x9870b8 },
+      'foso-de-los-antiguos': { background: '#0e1208', tint: 0xa8b070 },
+      'santuario-del-vacio': { background: '#12061a', tint: 0xc080e0 },
+      'plaza-sitiada': { background: '#050308', tint: 0xffffff },
+      'ciudad-ambar': { background: '#102224', tint: 0xffe8c0 },
+      'pantano-ambar': { background: '#0f2420', tint: 0xa8e0c0 },
+      'ruinas-ambar': { background: '#1a1810', tint: 0xffd8a0 },
+    };
+    return palettes[mapId] ?? { background: '#17261f', tint: 0xffffff };
+  }
+
+  /** Genera un tileset infernal en memoria: basalto, lava, huesos y llamas. */
+  private ensureHellTileset(): void {
+    if (this.textures.exists('hell_tileset')) return;
+    const size = TILE_SIZE;
+    const texture = this.textures.createCanvas('hell_tileset', TILE_LEGEND.length * size, size);
+    if (!texture) return;
+    const ctx = texture.getContext();
+    const hash = (x: number, y: number, seed: number): number => {
+      let h = (x * 374761393 + y * 668265263 + seed * 1442695041) >>> 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+    };
+    const fillTile = (index: number, color: string): void => {
+      ctx.fillStyle = color;
+      ctx.fillRect(index * size, 0, size, size);
+    };
+    const pixel = (index: number, x: number, y: number, color: string): void => {
+      ctx.fillStyle = color;
+      ctx.fillRect(index * size + x, y, 1, 1);
+    };
+    TILE_LEGEND.forEach((tile, index) => {
+      // Base: roca volcánica con grietas y ascuas.
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const n = hash(x, y, index);
+          const color = n < 0.07 ? '#5a1a1a' : n < 0.13 ? '#ff5a1a' : n < 0.55 ? '#241318' : '#1a0d12';
+          pixel(index, x, y, color);
+        }
+      }
+      if (tile.char === 'w') {
+        // Lava hirviendo.
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, index + 3);
+            pixel(index, x, y, n < 0.16 ? '#fff0a0' : n < 0.48 ? '#ff9a1a' : n < 0.82 ? '#e2380a' : '#7a1408');
+          }
+        }
+        for (const [x, y] of [
+          [3, 4],
+          [10, 7],
+          [5, 12],
+          [12, 13],
+        ] as const) {
+          pixel(index, x, y, '#fff6c8');
+          pixel(index, x + 1, y, '#ffd15a');
+        }
+        return;
+      }
+      if (tile.char === 'c' || tile.char === 'p') {
+        // Losas de obsidiana / puente de ceniza.
+        const base = tile.char === 'c' ? '#151018' : '#352220';
+        fillTile(index, base);
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const grout = tile.char === 'c' ? y % 4 === 0 || (x + (Math.floor(y / 4) % 2) * 4) % 8 === 0 : hash(x, y, index) < 0.12;
+            if (grout) pixel(index, x, y, tile.char === 'c' ? '#070409' : '#1c100f');
+            else if (hash(x, y, index + 9) < 0.05) pixel(index, x, y, '#a82912');
+          }
+        }
+        return;
+      }
+      if (tile.char === 'T') {
+        // Muros de roca infernal con grietas de fuego.
+        fillTile(index, '#130a0f');
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, index + 17);
+            if (n < 0.18) pixel(index, x, y, '#2b161b');
+            else if (n < 0.24) pixel(index, x, y, '#ff4a12');
+            else if (n < 0.27) pixel(index, x, y, '#ffb347');
+          }
+        }
+        return;
+      }
+      if (tile.char === 'K') {
+        // Pilar de llamas.
+        fillTile(index, '#140a0e');
+        for (let y = 1; y < 15; y++) {
+          const t = (y - 1) / 13;
+          const half = Math.max(1, Math.round(6 * (1 - Math.abs(t - 0.55) * 1.4)));
+          ctx.fillStyle = t > 0.72 ? '#ffe17a' : t > 0.35 ? '#ff9a1a' : '#d92b0a';
+          ctx.fillRect(index * size + 8 - half, y, half * 2, 1);
+        }
+        return;
+      }
+      if (tile.char === 'r') {
+        // Calaveras y rocas con ojos rojos.
+        fillTile(index, '#1a0d12');
+        ctx.fillStyle = '#6b5a55';
+        ctx.fillRect(index * size + 3, 4, 10, 8);
+        ctx.fillRect(index * size + 5, 10, 6, 3);
+        ctx.fillStyle = '#14080c';
+        ctx.fillRect(index * size + 4, 7, 3, 2);
+        ctx.fillRect(index * size + 9, 7, 3, 2);
+        ctx.fillStyle = '#ff2020';
+        ctx.fillRect(index * size + 5, 7, 1, 1);
+        ctx.fillRect(index * size + 10, 7, 1, 1);
+        return;
+      }
+      if (tile.char === 'f' || tile.char === 'M') {
+        // Brasas y fuego entre las grietas.
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, index + 31);
+            if (n < 0.1) pixel(index, x, y, '#ffb347');
+            else if (n < 0.22) pixel(index, x, y, '#ff4a12');
+          }
+        }
+      }
+    });
+    texture.refresh();
+  }
+
+  /** Tinte distinto para los mismos animales según el lugar del mundo. */
+  private wildTintForMap(mapId: MapId | null): number | null {
+    if (!mapId) return null;
+    const tints: Partial<Record<MapId, number>> = {
+      'ruta-1': 0xffe0a8,
+      'bosque-de-musgo': 0x98e08a,
+      'lago-espejo': 0x8fd8ff,
+      'claro-tranquilo': 0xffb0d8,
+      'caverna-de-musgo': 0xc0d890,
+      'caverna-de-cristal': 0x90d8ff,
+      'abismo-de-raiz': 0xc090ff,
+      'corazon-del-abismo': 0xff8888,
+      'galeria-de-obsidiana': 0x98a8c8,
+      'trono-de-las-sombras': 0xb888e0,
+      'foso-de-los-antiguos': 0xd0c878,
+      'santuario-del-vacio': 0xff88e0,
+      'pantano-ambar': 0x90d8a8,
+      'ruinas-ambar': 0xffc078,
+    };
+    return tints[mapId] ?? null;
+  }
+
+  /** Tileset procedural distinto para cada tema de mazmorra (paleta y semilla propias). */
+  private ensureDungeonTileset(
+    themeId: string,
+    palette: { background: string; ground: string; path: string; accent: string },
+  ): void {
+    const key = `dungeon_tileset_${themeId}`;
+    if (this.textures.exists(key)) return;
+    const size = TILE_SIZE;
+    const texture = this.textures.createCanvas(key, TILE_LEGEND.length * size, size);
+    if (!texture) return;
+    const ctx = texture.getContext();
+    const shade = (hex: string, factor: number): string => {
+      const clean = hex.replace('#', '');
+      const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+      const value = parseInt(full, 16);
+      const r = Math.max(0, Math.min(255, Math.round(((value >> 16) & 255) * factor)));
+      const g = Math.max(0, Math.min(255, Math.round(((value >> 8) & 255) * factor)));
+      const b = Math.max(0, Math.min(255, Math.round((value & 255) * factor)));
+      return `rgb(${r},${g},${b})`;
+    };
+    const hash = (x: number, y: number, seed: number): number => {
+      let h = (x * 374761393 + y * 668265263 + seed * 1442695041) >>> 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+    };
+    const fillTile = (index: number, color: string): void => {
+      ctx.fillStyle = color;
+      ctx.fillRect(index * size, 0, size, size);
+    };
+    const pixel = (index: number, x: number, y: number, color: string): void => {
+      ctx.fillStyle = color;
+      ctx.fillRect(index * size + x, y, 1, 1);
+    };
+    const seedBase = [...themeId].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    const ground = palette.ground;
+    const groundDark = shade(ground, 0.62);
+    const groundMid = shade(ground, 0.85);
+    const groundLight = shade(ground, 1.22);
+    const pathBase = palette.path;
+    const pathDark = shade(pathBase, 0.5);
+    const accent = palette.accent;
+    const accentDark = shade(accent, 0.42);
+    const accentLight = shade(accent, 1.5);
+    const wall = shade(palette.background, 0.85);
+    const wallMid = shade(palette.background, 1.7);
+    const eye = accent;
+    TILE_LEGEND.forEach((tile, index) => {
+      const seed = index + seedBase;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const n = hash(x, y, seed);
+          const color = n < 0.07 ? groundMid : n < 0.12 ? accentDark : n < 0.55 ? groundDark : ground;
+          pixel(index, x, y, color);
+        }
+      }
+      if (tile.char === 'w') {
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, seed + 3);
+            pixel(index, x, y, n < 0.16 ? accentLight : n < 0.48 ? accent : n < 0.82 ? accentDark : groundDark);
+          }
+        }
+        return;
+      }
+      if (tile.char === 'c' || tile.char === 'p') {
+        fillTile(index, tile.char === 'c' ? groundMid : pathBase);
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const grout = tile.char === 'c' ? y % 4 === 0 || (x + (Math.floor(y / 4) % 2) * 4) % 8 === 0 : hash(x, y, seed) < 0.12;
+            if (grout) pixel(index, x, y, tile.char === 'c' ? shade(palette.background, 0.5) : pathDark);
+            else if (hash(x, y, seed + 9) < 0.05) pixel(index, x, y, accent);
+          }
+        }
+        return;
+      }
+      if (tile.char === 'T') {
+        fillTile(index, wall);
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, seed + 17);
+            if (n < 0.2) pixel(index, x, y, wallMid);
+            else if (n < 0.25) pixel(index, x, y, accent);
+            else if (n < 0.28) pixel(index, x, y, accentLight);
+          }
+        }
+        return;
+      }
+      if (tile.char === 'K') {
+        fillTile(index, wall);
+        for (let y = 1; y < 15; y++) {
+          const t = (y - 1) / 13;
+          const half = Math.max(1, Math.round(6 * (1 - Math.abs(t - 0.55) * 1.4)));
+          ctx.fillStyle = t > 0.72 ? accentLight : t > 0.35 ? accent : accentDark;
+          ctx.fillRect(index * size + 8 - half, y, half * 2, 1);
+        }
+        return;
+      }
+      if (tile.char === 'r') {
+        fillTile(index, groundDark);
+        ctx.fillStyle = groundLight;
+        ctx.fillRect(index * size + 3, 4, 10, 8);
+        ctx.fillRect(index * size + 5, 10, 6, 3);
+        ctx.fillStyle = shade(palette.background, 0.5);
+        ctx.fillRect(index * size + 4, 7, 3, 2);
+        ctx.fillRect(index * size + 9, 7, 3, 2);
+        ctx.fillStyle = eye;
+        ctx.fillRect(index * size + 5, 7, 1, 1);
+        ctx.fillRect(index * size + 10, 7, 1, 1);
+        return;
+      }
+      if (tile.char === 'f' || tile.char === 'M') {
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const n = hash(x, y, seed + 31);
+            if (n < 0.1) pixel(index, x, y, accentLight);
+            else if (n < 0.22) pixel(index, x, y, accent);
+          }
+        }
+      }
+    });
+    texture.refresh();
+  }
+
+  /** Fuegos, brasas y resplandor del color de acento de la mazmorra. */
+  private addDungeonAtmosphere(map: GameMapDef, accentHex = '#ff5a1a'): void {
+    const accent = parseInt(accentHex.replace('#', ''), 16);
+    const accentColor = Number.isFinite(accent) ? accent : 0xff5a1a;
+    const fires: Array<[number, number]> = [
+      [2, 6],
+      [21, 6],
+      [2, 11],
+      [21, 11],
+      [8, 2],
+      [15, 2],
+      [8, 15],
+      [15, 15],
+    ];
+    for (const [tx, ty] of fires) {
+      const pos = this.tilePosition(tx, ty);
+      const glow = this.add.circle(pos.x, pos.y - 10, 30, accentColor, 0.16).setDepth(3).setBlendMode(Phaser.BlendModes.ADD);
+      const flame = this.add
+        .image(pos.x, pos.y - 10, 'fx_orb')
+        .setTint(accentColor)
+        .setScale(0.95)
+        .setDepth(8)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      const core = this.add
+        .image(pos.x, pos.y - 11, 'fx_star')
+        .setTint(0xffffff)
+        .setScale(0.5)
+        .setDepth(8)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: flame,
+        scaleX: 1.18,
+        scaleY: 0.78,
+        alpha: 0.76,
+        yoyo: true,
+        repeat: -1,
+        duration: 150 + ((tx + ty) % 5) * 35,
+      });
+      this.tweens.add({
+        targets: core,
+        y: pos.y - 15,
+        alpha: 0.35,
+        yoyo: true,
+        repeat: -1,
+        duration: 220 + ((tx * 3 + ty) % 4) * 60,
+      });
+      this.tweens.add({
+        targets: glow,
+        alpha: 0.28,
+        scale: 1.22,
+        yoyo: true,
+        repeat: -1,
+        duration: 340 + ((tx + ty * 2) % 3) * 90,
+      });
+    }
+    // Brasas que suben desde el suelo.
+    this.time.addEvent({
+      delay: 170,
+      loop: true,
+      callback: () => {
+        const x = Phaser.Math.Between(8, map.width * TILE_SIZE - 8);
+        const y = Phaser.Math.Between(24, map.height * TILE_SIZE - 8);
+        const ember = this.add
+          .image(x, y, 'fx_star')
+          .setTint(Phaser.Math.RND.pick([accentColor, accentColor, 0xffffff]))
+          .setScale(0.28 + Math.random() * 0.3)
+          .setAlpha(0.9)
+          .setDepth(9)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: ember,
+          y: y - 18 - Math.random() * 16,
+          x: x + Phaser.Math.Between(-6, 6),
+          alpha: 0,
+          angle: 120,
+          duration: 620 + Math.random() * 380,
+          onComplete: () => ember.destroy(),
+        });
+      },
+    });
   }
 
   /**
@@ -586,6 +1062,18 @@ export class WorldScene extends Phaser.Scene {
     const sprite = this.add.sprite(0, 0, texture).setOrigin(0.5, 1).setFrame(baseFrame(player.dir));
     const label = this.makeNameLabel(player.name, '#f7f1df');
     container.add([sprite, label]);
+    container.setInteractive(new Phaser.Geom.Rectangle(-9, -26, 18, 28), Phaser.Geom.Rectangle.Contains);
+    container.on('pointerdown', () => {
+      const now = this.time.now;
+      if (this.lastRemoteClickId === player.id && now - this.lastRemoteClickAt <= 360) {
+        this.lastRemoteClickId = null;
+        this.lastRemoteClickAt = 0;
+        this.bridge.inspectPlayer(player.id);
+        return;
+      }
+      this.lastRemoteClickId = player.id;
+      this.lastRemoteClickAt = now;
+    });
     this.remotes.set(player.id, {
       id: player.id,
       name: player.name,
@@ -609,11 +1097,33 @@ export class WorldScene extends Phaser.Scene {
     if (this.wildViews.has(wild.id)) return;
     const pos = this.tilePosition(wild.x, wild.y);
     const container = this.add.container(pos.x, pos.y).setDepth(4);
+    const boss = Boolean(wild.boss);
+    const scale = Math.max(1, wild.scale ?? (boss ? 3.8 : 1));
+    const lift = (scale - 1) * 15;
+    const dungeon = this.mapId ? getMap(this.mapId).kind === 'dungeon' : false;
     const sprite = this.add.sprite(0, 0, `ow_${wild.speciesId}`).setOrigin(0.5, 1).play(wildAnimKey(wild.speciesId));
-    const label = this.makeLabel('', '#fff6dc', 18, 0.27).setPosition(0, -21);
-    const barBg = this.add.rectangle(0, -18, 16, 4, 0x241820).setOrigin(0.5, 0.5);
-    const barFill = this.add.rectangle(-7.5, -18, 15, 2.5, 0x5ad16a).setOrigin(0, 0.5);
-    container.add([sprite, label, barBg, barFill]);
+    if (scale !== 1) sprite.setScale(scale);
+    const label = this.makeLabel('', '#fff6dc', 18, boss ? 0.4 : 0.27).setPosition(0, -21 - lift);
+    if (boss) label.setColor('#ff9a62');
+    const barBg = this.add.rectangle(0, -18 - lift, boss ? 30 : 16, boss ? 6 : 4, 0x241820).setOrigin(0.5, 0.5);
+    const barFill = this.add.rectangle(boss ? -14 : -7.5, -18 - lift, boss ? 28 : 15, boss ? 4 : 2.5, 0x5ad16a).setOrigin(0, 0.5);
+    const children: Phaser.GameObjects.GameObject[] = [sprite, label, barBg, barFill];
+    if (dungeon) {
+      // Las bestias de la mazmorra se ven retorcidas: tono enfermizo y ojos rojos.
+      sprite.setTint(boss ? 0xff6a4a : 0xa85078);
+      const eyeScale = Math.min(scale, 3.8);
+      const eyeY = -9 * eyeScale;
+      const eyeX = 3.1 * eyeScale;
+      const eyeR = Math.max(1.2, 1.1 * eyeScale);
+      children.push(
+        this.add.circle(-eyeX, eyeY, eyeR, 0xff1a1a, 1),
+        this.add.circle(eyeX, eyeY, eyeR, 0xff1a1a, 1),
+      );
+    } else {
+      const areaTint = this.wildTintForMap(this.mapId);
+      if (areaTint !== null) sprite.setTint(areaTint);
+    }
+    container.add(children);
     const view: WildView = {
       id: wild.id,
       speciesId: wild.speciesId,
@@ -621,6 +1131,8 @@ export class WorldScene extends Phaser.Scene {
       hp: wild.hp,
       maxHp: wild.maxHp,
       aggro: wild.aggro,
+      boss,
+      scale,
       container,
       sprite,
       label,
@@ -647,9 +1159,9 @@ export class WorldScene extends Phaser.Scene {
       view.level = spawn.level;
     }
     const ratio = Math.max(0, Math.min(1, view.hp / Math.max(1, view.maxHp)));
-    view.label.setText(`${view.aggro ? '!' : ''}Nv.${view.level}`);
-    view.label.setColor(view.aggro ? '#ffb46e' : '#fff6dc');
-    view.barFill.width = 15 * ratio;
+    view.label.setText(`${view.boss ? 'JEFE ' : ''}${view.aggro ? '!' : ''}Nv.${view.level}`);
+    view.label.setColor(view.boss ? '#ff8a5a' : view.aggro ? '#ffb46e' : '#fff6dc');
+    view.barFill.width = (view.boss ? 28 : 15) * ratio;
     const color = ratio > 0.5 ? 0x5ad16a : ratio > 0.2 ? 0xf0c24f : 0xe86a5a;
     view.barFill.setFillStyle(color, 1);
   }
@@ -666,10 +1178,46 @@ export class WorldScene extends Phaser.Scene {
   }
 
   /** Embestida visual del salvaje al atacar al personaje (el daño llega en player:hurt). */
-  private handleWildAttacked(payload: { spawnId: string; targetId: string }): void {
+  private handleWildAttacked(payload: {
+    spawnId: string;
+    targetId: string;
+    ranged?: boolean;
+    projectile?: 'fire' | 'orb' | 'spike';
+    flightMs?: number;
+  }): void {
     const view = this.wildViews.get(payload.spawnId);
     const target = this.actorPosition(payload.targetId);
-    if (!view || !target || view.moving) return;
+    if (!view || !target) return;
+    if (payload.ranged) {
+      const kind = payload.projectile ?? 'fire';
+      const texture = kind === 'fire' ? 'fx_star' : kind === 'orb' ? 'fx_orb' : 'fx_bullet';
+      const tint = kind === 'fire' ? 0xff7a1a : kind === 'orb' ? 0x5ad8ff : 0x9be27a;
+      const startX = view.container.x;
+      const startY = view.container.y - 9;
+      const projectile = this.add
+        .image(startX, startY, texture)
+        .setDepth(9)
+        .setTint(tint)
+        .setScale(kind === 'fire' ? 1.25 : 0.95)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      if (kind === 'spike') projectile.setRotation(Math.atan2(target.y - 10 - startY, target.x - startX));
+      this.tweens.add({
+        targets: projectile,
+        x: target.x,
+        y: target.y - 10,
+        duration: Math.max(100, payload.flightMs ?? 320),
+        ease: 'Linear',
+        onComplete: () => {
+          const ring = this.add.graphics().setDepth(9);
+          ring.lineStyle(3, tint, 0.9);
+          ring.strokeCircle(target.x, target.y - 10, 8);
+          this.tweens.add({ targets: ring, alpha: 0, scaleX: 1.6, scaleY: 1.6, duration: 180, onComplete: () => ring.destroy() });
+          projectile.destroy();
+        },
+      });
+      return;
+    }
+    if (view.moving) return;
     const baseX = view.container.x;
     const baseY = view.container.y;
     const dx = Math.sign(target.x - baseX);
@@ -857,8 +1405,185 @@ export class WorldScene extends Phaser.Scene {
     }
     const remote = this.remotes.get(playerId);
     if (remote) return { x: remote.container.x, y: remote.container.y };
+    const summon = this.summonViews.get(playerId);
+    if (summon) return { x: summon.container.x, y: summon.container.y };
     if (tile) return this.tilePosition(tile.x, tile.y);
     return null;
+  }
+
+  /** Dibuja runas del sello, portal y pistas de descubrimiento de la mazmorra. */
+  private handleDungeonState(state: DungeonStateSnapshot | null): void {
+    const isDungeon = this.mapId ? getMap(this.mapId).kind === 'dungeon' : false;
+    if (!state || !isDungeon) {
+      for (const image of this.runeViews.values()) image.destroy();
+      for (const label of this.runeLabelViews.values()) label.destroy();
+      for (const image of this.portalViews.values()) image.destroy();
+      this.runeViews.clear();
+      this.runeLabelViews.clear();
+      this.portalViews.clear();
+      return;
+    }
+    const active = new Set<string>();
+    for (const rune of state.puzzle.runes) {
+      if (rune.collected) continue;
+      active.add(rune.id);
+      if (!this.runeViews.has(rune.id)) {
+        const pos = this.tilePosition(rune.x, rune.y);
+        const image = this.add
+          .image(pos.x, pos.y - 9, 'fx_star')
+          .setTint(0xff6ae0)
+          .setScale(1.25)
+          .setDepth(7)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: image,
+          y: pos.y - 14,
+          alpha: 0.6,
+          yoyo: true,
+          repeat: -1,
+          duration: 620,
+          ease: 'Sine.easeInOut',
+        });
+        this.runeViews.set(rune.id, image);
+      }
+      if (state.puzzle.mode === 'acertijo' && rune.order !== undefined && !this.runeLabelViews.has(rune.id)) {
+        const pos = this.tilePosition(rune.x, rune.y);
+        const label = this.makeLabel(String(rune.order), '#fff6c8', 16, 0.26)
+          .setOrigin(0.5)
+          .setPosition(pos.x, pos.y + 3)
+          .setDepth(8);
+        this.runeLabelViews.set(rune.id, label);
+      }
+    }
+    for (const [id, image] of [...this.runeViews.entries()]) {
+      if (active.has(id)) continue;
+      image.destroy();
+      this.runeViews.delete(id);
+    }
+    for (const [id, label] of [...this.runeLabelViews.entries()]) {
+      if (active.has(id)) continue;
+      label.destroy();
+      this.runeLabelViews.delete(id);
+    }
+
+    const activePortal = new Set<string>();
+    const portal = state.portal;
+    if (portal) {
+      const centerPos = this.tilePosition(portal.x, portal.y);
+      activePortal.add('portal-center');
+      let center = this.portalViews.get('portal-center');
+      if (!center) {
+        center = this.add.image(centerPos.x, centerPos.y - 8, 'fx_orb').setDepth(6).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: center,
+          scale: 2.2,
+          alpha: 0.65,
+          yoyo: true,
+          repeat: -1,
+          duration: 900,
+          ease: 'Sine.easeInOut',
+        });
+        this.portalViews.set('portal-center', center);
+      }
+      center.setTint(portal.open ? 0x66e6ff : 0x6a6375).setAlpha(portal.open ? 0.95 : 0.45);
+      for (const rune of portal.runes) {
+        const key = `portal-rune-${rune.id}`;
+        activePortal.add(key);
+        let image = this.portalViews.get(key);
+        if (!image) {
+          const pos = this.tilePosition(rune.x, rune.y);
+          image = this.add
+            .image(pos.x, pos.y - 6, 'fx_star')
+            .setDepth(7)
+            .setBlendMode(Phaser.BlendModes.ADD);
+          this.portalViews.set(key, image);
+        }
+        image
+          .setTint(rune.occupied ? 0x9dffb0 : portal.open ? 0x55ddff : 0x6a6375)
+          .setAlpha(portal.open || rune.occupied ? 1 : 0.55);
+      }
+    }
+    for (const [id, image] of [...this.portalViews.entries()]) {
+      if (activePortal.has(id)) continue;
+      image.destroy();
+      this.portalViews.delete(id);
+    }
+  }
+
+  /** Celebración visual al subir de nivel: anillos, estrellas, destello y texto. */
+  private handleLevelUp(payload: { level: number; playerId: string }): void {
+    const local = this.local;
+    const profile = this.bridge.getLocalPlayer();
+    if (!local || !profile || profile.id !== payload.playerId) return;
+    const x = local.container.x;
+    const y = local.container.y - 8;
+
+    const ring = this.add.graphics().setDepth(10);
+    ring.lineStyle(4, 0xffe17a, 0.95);
+    ring.strokeCircle(x, y, 11);
+    this.tweens.add({
+      targets: ring,
+      scaleX: 3.6,
+      scaleY: 3.6,
+      alpha: 0,
+      duration: 620,
+      ease: 'Cubic.easeOut',
+      onComplete: () => ring.destroy(),
+    });
+    const inner = this.add.graphics().setDepth(10);
+    inner.lineStyle(2, 0xfff6c8, 0.9);
+    inner.strokeCircle(x, y, 6);
+    this.tweens.add({
+      targets: inner,
+      scaleX: 2.8,
+      scaleY: 2.8,
+      alpha: 0,
+      duration: 480,
+      ease: 'Cubic.easeOut',
+      onComplete: () => inner.destroy(),
+    });
+
+    for (let i = 0; i < 14; i++) {
+      const angle = (Math.PI * 2 * i) / 14 + Math.random() * 0.3;
+      const distance = 26 + Math.random() * 34;
+      const star = this.add
+        .image(x, y, 'fx_star')
+        .setTint(i % 2 === 0 ? 0xffe17a : 0xfff6c8)
+        .setScale(0.45 + Math.random() * 0.35)
+        .setDepth(11)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: star,
+        x: x + Math.cos(angle) * distance,
+        y: y + Math.sin(angle) * distance - 10,
+        angle: 180,
+        alpha: 0,
+        duration: 560 + Math.random() * 260,
+        ease: 'Quad.easeOut',
+        onComplete: () => star.destroy(),
+      });
+    }
+
+    const label = this.makeLabel(`¡NIVEL ${payload.level}!`, '#ffe17a', 38, 0.5)
+      .setOrigin(0.5, 0.5)
+      .setPosition(x, y - 30)
+      .setDepth(12);
+    this.tweens.add({
+      targets: label,
+      y: y - 64,
+      alpha: 0,
+      scaleX: 0.62,
+      scaleY: 0.62,
+      duration: 1350,
+      ease: 'Quad.easeOut',
+      onComplete: () => label.destroy(),
+    });
+
+    local.sprite.setTint(0xffe17a);
+    this.time.delayedCall(260, () => {
+      if (local.sprite.active) local.sprite.clearTint();
+    });
+    this.cameras.main.flash(180, 255, 225, 130);
   }
 
   private floatText(x: number, y: number, text: string, color = '#fff6dc'): void {
@@ -889,20 +1614,19 @@ export class WorldScene extends Phaser.Scene {
     const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
 
     if (weapon.kind === 'melee') {
-      const radius = weapon.range >= 2 ? 25 : 16;
-      const half = weapon.range >= 2 ? 1.0 : 0.85;
+      // El arco visual crece con el alcance del arma/rol: cuchillo corto, espada amplia.
+      const radius = 16 + weapon.range * 11;
+      const half = Math.min(1.2, 0.78 + weapon.range * 0.1);
       const centerAngle = dir === 'right' ? 0 : dir === 'left' ? Math.PI : dir === 'down' ? Math.PI / 2 : -Math.PI / 2;
       const g = this.add.graphics().setDepth(9);
-      g.lineStyle(weapon.range >= 2 ? 4 : 3, 0xffffff, 0.95);
+      g.lineStyle(2 + weapon.range, 0xffffff, 0.95);
       g.beginPath();
       g.arc(bodyX + dx * 8, bodyY + dy * 5, radius, centerAngle - half, centerAngle + half, false);
       g.strokePath();
-      if (weapon.range < 2) {
-        g.lineStyle(2, 0x9ff3ff, 0.85);
-        g.beginPath();
-        g.arc(bodyX + dx * 9, bodyY + dy * 5, 10, centerAngle - half, centerAngle + half, false);
-        g.strokePath();
-      }
+      g.lineStyle(Math.max(2, weapon.range), 0x9ff3ff, 0.85);
+      g.beginPath();
+      g.arc(bodyX + dx * 9, bodyY + dy * 5, radius - 8, centerAngle - half, centerAngle + half, false);
+      g.strokePath();
       this.tweens.add({
         targets: g,
         alpha: 0,
@@ -917,15 +1641,16 @@ export class WorldScene extends Phaser.Scene {
     const startX = bodyX + dx * 8;
     const startY = bodyY + dy * 5;
     if (weapon.pattern === 'cone') {
+      // Las estrellas recorren todo el alcance del Invocador.
       for (const side of [-1, 0, 1]) {
-        const end = this.weaponEndWorld(tileX, tileY, dir, 3, side);
+        const end = this.weaponEndWorld(tileX, tileY, dir, weapon.range, side);
         const star = this.add.image(startX, startY, 'fx_star').setDepth(9).setScale(1.1);
         this.tweens.add({
           targets: star,
           x: end.x,
           y: end.y,
           angle: 360,
-          duration: 300,
+          duration: Math.max(220, weapon.range * 42),
           delay: side === 0 ? 0 : 25,
           onComplete: () => star.destroy(),
         });
@@ -939,7 +1664,9 @@ export class WorldScene extends Phaser.Scene {
     if (weaponId === 'wand') shot.setTint(0xb98cff).setScale(1.1);
     else if (weaponId === 'staff') shot.setTint(0xffe08a).setScale(1.1);
     else shot.setRotation(dir === 'right' ? 0 : dir === 'left' ? Math.PI : dir === 'down' ? Math.PI / 2 : -Math.PI / 2);
-    const duration = weaponId === 'wand' || weaponId === 'staff' ? 240 : weaponId === 'bow' ? weapon.range * 55 : weapon.range * 34;
+    // La duración del proyectil acompaña el alcance real del arma.
+    const speedFactor = weaponId === 'wand' || weaponId === 'staff' ? 36 : weaponId === 'bow' ? 46 : 32;
+    const duration = Math.max(200, weapon.range * speedFactor);
     this.tweens.add({
       targets: shot,
       x: end.x,
@@ -956,6 +1683,284 @@ export class WorldScene extends Phaser.Scene {
         shot.destroy();
       },
     });
+  }
+
+  /** Animación única para cada ataque de nivel 30+. Devuelve true si pintó su efecto propio. */
+  private playSkillSignatureFx(
+    skillId: string,
+    actorX: number,
+    actorY: number,
+    bodyX: number,
+    bodyY: number,
+    dir: Direction,
+    color: number,
+    pattern: SpecialAttackPattern,
+    firstTarget?: { x: number; y: number },
+  ): boolean {
+    const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+    const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
+    const centerX = actorX;
+    const centerY = actorY - 10;
+    if (skillId === 'lanza-solar') {
+      const beam = this.add.graphics().setDepth(9);
+      beam.lineStyle(8, color, 0.35);
+      beam.beginPath();
+      beam.moveTo(bodyX + dx * 8, bodyY + dy * 5);
+      beam.lineTo(bodyX + dx * 160, bodyY + dy * 160);
+      beam.strokePath();
+      beam.lineStyle(3, 0xffffff, 0.95);
+      beam.beginPath();
+      beam.moveTo(bodyX + dx * 8, bodyY + dy * 5);
+      beam.lineTo(bodyX + dx * 160, bodyY + dy * 160);
+      beam.strokePath();
+      this.tweens.add({ targets: beam, alpha: 0, duration: 360, onComplete: () => beam.destroy() });
+      const sun = this.add.image(actorX, actorY - 12, 'fx_star').setDepth(10).setTint(color).setScale(1.8).setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({ targets: sun, scale: 3.2, angle: 180, alpha: 0, duration: 440, onComplete: () => sun.destroy() });
+      return true;
+    }
+    if (skillId === 'onda-sismica') {
+      for (let i = 0; i < 5; i++) {
+        const ring = this.add.graphics().setDepth(8);
+        ring.lineStyle(7 - i, color, 0.9 - i * 0.12);
+        ring.strokeCircle(centerX, centerY, 18);
+        this.tweens.add({
+          targets: ring,
+          scaleX: 5.5 + i * 1.1,
+          scaleY: 5.5 + i * 1.1,
+          alpha: 0,
+          duration: 650 + i * 150,
+          delay: i * 70,
+          ease: 'Cubic.easeOut',
+          onComplete: () => ring.destroy(),
+        });
+      }
+      for (let i = 0; i < 18; i++) {
+        const angle = (Math.PI * 2 * i) / 18;
+        const rock = this.add.image(centerX, centerY, 'fx_bullet').setDepth(9).setTint(0xc9a06a).setScale(1.25).setRotation(angle);
+        this.tweens.add({
+          targets: rock,
+          x: centerX + Math.cos(angle) * (120 + Math.random() * 30),
+          y: centerY + Math.sin(angle) * (120 + Math.random() * 30) - 15,
+          alpha: 0,
+          duration: 620 + Math.random() * 150,
+          ease: 'Quad.easeOut',
+          onComplete: () => rock.destroy(),
+        });
+      }
+      const dust = this.add.circle(centerX, centerY, 44, color, 0.18).setDepth(7).setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({ targets: dust, scale: 3.2, alpha: 0, duration: 620, onComplete: () => dust.destroy() });
+      this.cameras.main.shake(320, 0.011);
+      return true;
+    }
+    if (skillId === 'tormenta-de-fuego') {
+      for (let i = -2; i <= 2; i++) {
+        const angle = Math.atan2(dy, dx) + i * 0.22;
+        const fire = this.add.image(bodyX, bodyY, 'fx_star').setDepth(9).setTint(i % 2 === 0 ? 0xff7a1a : 0xffc24a).setScale(1.35).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: fire,
+          x: bodyX + Math.cos(angle) * 96,
+          y: bodyY + Math.sin(angle) * 96,
+          angle: 240,
+          alpha: 0.15,
+          scale: 2.0,
+          duration: 480 + Math.abs(i) * 40,
+          ease: 'Quad.easeOut',
+          onComplete: () => fire.destroy(),
+        });
+      }
+      return true;
+    }
+    if (skillId === 'centella-celeste') {
+      const endX = firstTarget ? firstTarget.x : actorX + dx * 150;
+      const endY = firstTarget ? firstTarget.y - 10 : actorY - 10 + dy * 150;
+      const bolt = this.add.graphics().setDepth(9);
+      const segments = 8;
+      const points: Array<{ x: number; y: number }> = [{ x: bodyX, y: bodyY }];
+      for (let i = 1; i < segments; i++) {
+        const t = i / segments;
+        points.push({
+          x: bodyX + (endX - bodyX) * t + (i % 2 === 0 ? -1 : 1) * (10 + Math.random() * 12),
+          y: bodyY + (endY - bodyY) * t + (i % 2 === 0 ? 1 : -1) * (8 + Math.random() * 10),
+        });
+      }
+      points.push({ x: endX, y: endY });
+      bolt.lineStyle(7, color, 0.35);
+      bolt.beginPath();
+      points.forEach((point, index) => (index === 0 ? bolt.moveTo(point.x, point.y) : bolt.lineTo(point.x, point.y)));
+      bolt.strokePath();
+      bolt.lineStyle(2, 0xffffff, 0.95);
+      bolt.beginPath();
+      points.forEach((point, index) => (index === 0 ? bolt.moveTo(point.x, point.y) : bolt.lineTo(point.x, point.y)));
+      bolt.strokePath();
+      this.tweens.add({ targets: bolt, alpha: 0, duration: 420, onComplete: () => bolt.destroy() });
+      const burst = this.add.image(endX, endY, 'fx_star').setDepth(10).setTint(color).setScale(1.6).setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({ targets: burst, scale: 3, angle: 180, alpha: 0, duration: 380, onComplete: () => burst.destroy() });
+      return true;
+    }
+    if (skillId === 'vortice-abisal') {
+      const vortex = this.add.graphics().setDepth(8).setPosition(centerX, centerY);
+      for (let i = 0; i < 4; i++) {
+        vortex.lineStyle(3, color, 0.85 - i * 0.15);
+        vortex.beginPath();
+        vortex.arc(0, 0, 18 + i * 12, i * 0.9, i * 0.9 + Math.PI * 1.35, false);
+        vortex.strokePath();
+      }
+      this.tweens.add({ targets: vortex, angle: 540, scaleX: 1.7, scaleY: 1.7, alpha: 0, duration: 620, ease: 'Cubic.easeIn', onComplete: () => vortex.destroy() });
+      for (let i = 0; i < 12; i++) {
+        const angle = (Math.PI * 2 * i) / 12;
+        const shadow = this.add.image(centerX + Math.cos(angle) * 62, centerY + Math.sin(angle) * 62, 'fx_orb').setDepth(9).setTint(color).setScale(0.7).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({ targets: shadow, x: centerX, y: centerY, angle: 180, alpha: 0, duration: 560, ease: 'Cubic.easeIn', onComplete: () => shadow.destroy() });
+      }
+      return true;
+    }
+    if (skillId === 'juicio-estelar') {
+      const baseX = firstTarget ? firstTarget.x : actorX + dx * 72;
+      const baseY = firstTarget ? firstTarget.y : actorY + dy * 72;
+      for (let i = 0; i < 10; i++) {
+        const star = this.add
+          .image(baseX + (Math.random() - 0.5) * 96, baseY - 110 - Math.random() * 50, 'fx_star')
+          .setDepth(9)
+          .setTint(color)
+          .setScale(1.1)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: star,
+          x: baseX + (Math.random() - 0.5) * 96,
+          y: baseY + (Math.random() - 0.5) * 64,
+          angle: 360,
+          alpha: 0.15,
+          duration: 360 + Math.random() * 220,
+          delay: i * 35,
+          onComplete: () => star.destroy(),
+        });
+      }
+      return true;
+    }
+    if (skillId === 'devastacion-total') {
+      this.cameras.main.flash(220, 255, 120, 80);
+      this.cameras.main.shake(360, 0.012);
+      for (let i = 0; i < 3; i++) {
+        const blast = this.add.graphics().setDepth(8);
+        blast.fillStyle(color, 0.14);
+        blast.fillCircle(centerX, centerY, 26 + i * 8);
+        blast.lineStyle(6 - i, i === 0 ? 0xffffff : color, 0.9);
+        blast.strokeCircle(centerX, centerY, 28 + i * 12);
+        this.tweens.add({
+          targets: blast,
+          scaleX: 2.8 - i * 0.4,
+          scaleY: 2.8 - i * 0.4,
+          alpha: 0,
+          duration: 520 + i * 120,
+          ease: 'Cubic.easeOut',
+          onComplete: () => blast.destroy(),
+        });
+      }
+      for (let i = 0; i < 18; i++) {
+        const angle = (Math.PI * 2 * i) / 18;
+        const spark = this.add.image(centerX, centerY, 'fx_star').setDepth(10).setTint(i % 2 === 0 ? color : 0xffd166).setScale(1.1).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: spark,
+          x: centerX + Math.cos(angle) * 120,
+          y: centerY + Math.sin(angle) * 120,
+          angle: 220,
+          alpha: 0,
+          duration: 560,
+          ease: 'Quad.easeOut',
+          onComplete: () => spark.destroy(),
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Dibujo luminoso común al lanzar cualquier ataque de habilidad. */
+  private playAttackFlourish(x: number, y: number, color: number, pattern: string): void {
+    const radius = pattern === 'around3' || pattern === 'cone4' ? 42 : 28;
+    const sigil = this.add.graphics().setDepth(8).setPosition(x, y);
+    sigil.lineStyle(3, color, 0.85);
+    sigil.strokeCircle(0, 0, radius);
+    sigil.lineStyle(2, 0xffffff, 0.55);
+    sigil.strokeCircle(0, 0, radius * 0.62);
+    for (let i = 0; i < 8; i++) {
+      const angle = (Math.PI * 2 * i) / 8;
+      sigil.lineStyle(2, color, 0.75);
+      sigil.beginPath();
+      sigil.moveTo(Math.cos(angle) * radius * 0.8, Math.sin(angle) * radius * 0.8);
+      sigil.lineTo(Math.cos(angle) * radius * 1.18, Math.sin(angle) * radius * 1.18);
+      sigil.strokePath();
+    }
+    this.tweens.add({
+      targets: sigil,
+      angle: 90,
+      scaleX: 1.25,
+      scaleY: 1.25,
+      alpha: 0,
+      duration: 480,
+      ease: 'Cubic.easeOut',
+      onComplete: () => sigil.destroy(),
+    });
+    for (let i = 0; i < 6; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const star = this.add
+        .image(x, y, 'fx_star')
+        .setDepth(9)
+        .setTint(i % 2 === 0 ? color : 0xffffff)
+        .setScale(0.5)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: star,
+        x: x + Math.cos(angle) * radius * 1.15,
+        y: y + Math.sin(angle) * radius * 1.15,
+        angle: 180,
+        alpha: 0,
+        duration: 460 + Math.random() * 180,
+        ease: 'Quad.easeOut',
+        onComplete: () => star.destroy(),
+      });
+    }
+  }
+
+  /** Ataque principal secundario (Nv. 30): onda expansiva que golpea a varios animales. */
+  private playSecondaryAttackEffect(playerId: string): void {
+    const actor = this.actorPosition(playerId);
+    if (!actor) return;
+    const x = actor.x;
+    const y = actor.y - 10;
+    const ring = this.add.graphics().setDepth(9);
+    ring.lineStyle(5, 0xffc24a, 0.95);
+    ring.strokeCircle(x, y, 40);
+    ring.lineStyle(2, 0xffffff, 0.85);
+    ring.strokeCircle(x, y, 26);
+    this.tweens.add({
+      targets: ring,
+      scaleX: 1.5,
+      scaleY: 1.5,
+      alpha: 0,
+      duration: 380,
+      ease: 'Cubic.easeOut',
+      onComplete: () => ring.destroy(),
+    });
+    for (let i = 0; i < 10; i++) {
+      const angle = (Math.PI * 2 * i) / 10;
+      const star = this.add
+        .image(x, y, 'fx_star')
+        .setTint(i % 2 === 0 ? 0xffc24a : 0xffffff)
+        .setScale(0.55)
+        .setDepth(10)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: star,
+        x: x + Math.cos(angle) * 68,
+        y: y + Math.sin(angle) * 68,
+        alpha: 0,
+        angle: 180,
+        duration: 360,
+        ease: 'Quad.easeOut',
+        onComplete: () => star.destroy(),
+      });
+    }
+    this.cameras.main.shake(120, 0.004);
   }
 
   private showHit(hit: AttackHit): void {
@@ -982,7 +1987,8 @@ export class WorldScene extends Phaser.Scene {
           remote.sprite.stop();
           remote.sprite.setFrame(baseFrame(payload.dir));
         }
-        this.playAttackEffect(payload.playerId, payload.weapon, payload.dir, remote.x, remote.y);
+        if (payload.secondary) this.playSecondaryAttackEffect(payload.playerId);
+        else this.playAttackEffect(payload.playerId, payload.weapon, payload.dir, remote.x, remote.y);
       }
     }
     for (const hit of payload.hits) this.showHit(hit);
@@ -1136,8 +2142,8 @@ export class WorldScene extends Phaser.Scene {
     const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
     const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
 
-    if (pattern === 'around1' || pattern === 'around2') {
-      const radius = pattern === 'around1' ? 15 : 28;
+    if (pattern === 'around1' || pattern === 'around2' || pattern === 'around3') {
+      const radius = pattern === 'around1' ? 15 : pattern === 'around2' ? 28 : 44;
       const ring = this.add.graphics().setDepth(9);
       ring.lineStyle(4, color, 0.95);
       ring.strokeCircle(actorX, actorY - 10, radius);
@@ -1273,7 +2279,25 @@ export class WorldScene extends Phaser.Scene {
       const dir = payload.dir ?? 'down';
       const firstView = payload.hits?.[0] ? this.wildViews.get(payload.hits[0].spawnId) : undefined;
       const firstTarget = firstView ? { x: firstView.container.x, y: firstView.container.y } : undefined;
-      this.playSpecialFx(actor.x, actor.y, bodyX, bodyY, dir, payload.pattern ?? 'front1', color, firstTarget);
+      this.playAttackFlourish(actor.x, actor.y - 10, color, payload.pattern ?? 'front1');
+      const signature = this.playSkillSignatureFx(
+        payload.skillId ?? '',
+        actor.x,
+        actor.y,
+        bodyX,
+        bodyY,
+        dir,
+        color,
+        payload.pattern ?? 'front1',
+        firstTarget,
+      );
+      if (signature) {
+        // Animación propia del ataque; el resaltado de impactos sigue abajo.
+      } else if (payload.skillId === 'ataque-multiple') {
+        this.playSecondaryAttackEffect(payload.playerId);
+      } else {
+        this.playSpecialFx(actor.x, actor.y, bodyX, bodyY, dir, payload.pattern ?? 'front1', color, firstTarget);
+      }
       const delay = payload.pattern === 'splash_line' ? 180 : 110;
       this.time.delayedCall(delay, () => {
         for (const hit of payload.hits ?? []) this.showHit(hit);
@@ -1304,13 +2328,28 @@ export class WorldScene extends Phaser.Scene {
     if (this.summonViews.has(summon.id)) return;
     const pos = this.tilePosition(summon.x, summon.y);
     const container = this.add.container(pos.x, pos.y).setDepth(5);
-    const sprite = this.add.sprite(0, 0, `ow_${summon.speciesId}`).setOrigin(0.5, 1).setTint(0x9fe8ff).play(wildAnimKey(summon.speciesId));
-    const label = this.makeLabel('Espíritu', '#9fe8ff', 16, 0.24).setPosition(0, -21);
+    const sprite = this.add.sprite(0, 0, `ow_${summon.speciesId}`).setOrigin(0.5, 1).play(wildAnimKey(summon.speciesId));
+    const label = this.makeLabel(`${summon.name} Nv.${summon.level}`, '#a8e6ff', 15, 0.24).setPosition(0, -21);
     container.add([sprite, label]);
     const view: SummonView = { id: summon.id, ownerId: summon.ownerId, container, sprite, label, x: summon.x, y: summon.y };
     this.summonViews.set(summon.id, view);
     container.setScale(0.4).setAlpha(0);
     this.tweens.add({ targets: container, scale: 1, alpha: 1, duration: 260, ease: 'Back.easeOut' });
+  }
+
+  private handleSummonMoved(payload: { summonId: string; x: number; y: number }): void {
+    const view = this.summonViews.get(payload.summonId);
+    if (!view) return;
+    const destination = this.tilePosition(payload.x, payload.y);
+    view.x = payload.x;
+    view.y = payload.y;
+    this.tweens.add({
+      targets: view.container,
+      x: destination.x,
+      y: destination.y,
+      duration: 280,
+      ease: 'Linear',
+    });
   }
 
   private handleSummonRemoved(payload: { summonId: string }): void {
@@ -1417,13 +2456,19 @@ export class WorldScene extends Phaser.Scene {
           : npc.kind === 'healer'
             ? `Curar con ${npc.name}`
             : npc.kind === 'shop'
-              ? 'Bazar: comprar animabolas'
+              ? 'Bazar: comprar animabolas y pociones'
               : npc.kind === 'trainer'
                 ? `Maestra Eira: prueba del ${ROLES[profile.role].name}`
                 : npc.kind === 'dungeon'
-                  ? 'Capitán Dorn: mazmorra de la party'
+                  ? `${npc.name}: entrar en la mazmorra`
                   : 'Forja: mejorar arma';
-      return { kind: 'npc', id: npc.id, npcKind: npc.kind, label };
+      return {
+        kind: 'npc',
+        id: npc.id,
+        npcKind: npc.kind,
+        label,
+        ...(npc.dungeonId ? { dungeonId: npc.dungeonId } : {}),
+      };
     }
 
     if (infoWild) {
@@ -1438,12 +2483,14 @@ export class WorldScene extends Phaser.Scene {
     }
 
     for (const exit of map.exits) {
-      if (isAdjacent(me, exit) && profile.level < exit.requiredLevel) {
+      if (!isAdjacent(me, exit)) continue;
+      if (profile.level < exit.requiredLevel) {
         return {
           kind: 'info',
           label: `Nivel ${exit.requiredLevel} requerido · ${getMap(exit.toMapId).name}`,
         };
       }
+      return { kind: 'info', label: `Camino a ${getMap(exit.toMapId).name}` };
     }
     return null;
   }

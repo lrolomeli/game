@@ -14,7 +14,36 @@ export type SpeciesId =
 export type CreatureRole = 'attack' | 'heal' | 'shield';
 export type MusicId = 'menu' | 'town' | 'route' | 'forest' | 'lake';
 export type MapMusicId = Exclude<MusicId, 'menu'>;
-export type MapId = 'villa-raiz' | 'ruta-1' | 'bosque-de-musgo' | 'lago-espejo' | 'plaza-sitiada';
+export type MapId =
+  | 'villa-raiz'
+  | 'ruta-1'
+  | 'bosque-de-musgo'
+  | 'lago-espejo'
+  | 'plaza-sitiada'
+  | 'claro-tranquilo'
+  | 'caverna-de-musgo'
+  | 'caverna-de-cristal'
+  | 'abismo-de-raiz'
+  | 'corazon-del-abismo'
+  | 'galeria-de-obsidiana'
+  | 'trono-de-las-sombras'
+  | 'foso-de-los-antiguos'
+  | 'santuario-del-vacio'
+  | 'arena-foso-ruta'
+  | 'arena-santuario-claro'
+  | 'arena-guarida-musgo'
+  | 'arena-sima-lago'
+  | 'arena-madriguera-musgo'
+  | 'arena-prision-cristal'
+  | 'arena-foso-abismo'
+  | 'arena-corazon-devorador'
+  | 'arena-galeria-maldita'
+  | 'arena-trono-prohibido'
+  | 'arena-foso-antiguo'
+  | 'arena-santuario-abisal'
+  | 'ciudad-ambar'
+  | 'pantano-ambar'
+  | 'ruinas-ambar';
 export type Gender = 'male' | 'female';
 export type WeaponId = 'basic' | 'sword' | 'knife' | 'staff' | 'wand' | 'bow' | 'gun' | 'stars';
 /** Rol de batalla (clase) elegido en el registro. Es permanente. */
@@ -62,9 +91,11 @@ export interface CreatureInstance {
   name: string;
   level: number;
   xp: number;
-  /** 0..2 si está en el equipo activo; null si está en la mochila. */
+  /** 0..4 si está en el equipo activo; null si está en la mochila. */
   teamSlot: number | null;
   caughtAt: number;
+  /** Caída al morir mientras estaba invocada: no puede invocarse hasta revivirla. */
+  fallen?: boolean;
 }
 
 export interface QuestDef {
@@ -95,12 +126,30 @@ export interface QuestState {
 }
 
 export type SkillClassId = 'universal' | RoleId;
-export type ActiveEffectKind = 'haste' | 'heal_over_time' | 'damage_buff' | 'shield' | 'damage_reduction';
+export type ActiveEffectKind =
+  | 'haste'
+  | 'heal_over_time'
+  | 'mana_regen'
+  | 'damage_buff'
+  | 'shield'
+  | 'damage_reduction'
+  | 'xp_bonus';
 export type PassiveEffectKind = 'max_hp' | 'weapon_damage' | 'cooldown_reduction' | 'capture_bonus' | 'healing_received';
-export type SpecialAttackPattern = 'around1' | 'around2' | 'front1' | 'line1' | 'line_pierce4' | 'splash_line' | 'cone4';
+export type SpecialAttackPattern =
+  | 'around1'
+  | 'around2'
+  | 'around3'
+  | 'vision'
+  | 'front1'
+  | 'line1'
+  | 'line_pierce4'
+  | 'splash_line'
+  | 'cone4';
 /** Efectos instantáneos (no dejan un buff en el objetivo). */
-export type InstantEffectKind = 'special_attack' | 'taunt' | 'summon' | 'revive';
-export type SkillEffectKind = ActiveEffectKind | PassiveEffectKind | InstantEffectKind;
+export type InstantEffectKind = 'special_attack' | 'explosion' | 'taunt' | 'summon' | 'revive';
+/** Estados que se aplican a los animales salvajes. */
+export type EnemyStatusKind = 'poison' | 'freeze' | 'slow';
+export type SkillEffectKind = ActiveEffectKind | PassiveEffectKind | InstantEffectKind | EnemyStatusKind;
 export type SkillTarget = 'self' | 'direction' | 'party' | 'ally_downed';
 
 export interface SkillEffectDef {
@@ -124,8 +173,14 @@ export interface SkillDef {
   cooldownMs: number;
   /** Enfriamiento por rango en ms (índice 0 = rango 1). */
   cooldownByRank?: number[];
-  /** Ranura de la barra de acción (0..4) para habilidades activas; null para pasivas. */
+  /** Ranura de la barra de acción (0..4) para habilidades activas; null para pasivas o tecla especial. */
   hotbarSlot: number | null;
+  /** Tecla especial para habilidades activas fuera de la barra (Ej. R, Espacio/J). */
+  hotkey?: string;
+  /** Coste de maná por lanzamiento (0 o ausente = gratis). */
+  manaCost?: number;
+  /** Coste de maná por rango (índice 0 = rango 1); si existe, manda sobre manaCost. */
+  manaCostByRank?: number[];
   target: SkillTarget;
   description: string;
   color: string;
@@ -179,6 +234,20 @@ export interface PlayerProfile {
   hp: number;
   maxHp: number;
   animabolas: number;
+  /** Pociones curativas obtenidas como botín o compradas en el bazar. */
+  potions: number;
+  /** Mapas de regreso a Villa Raíz (consumibles). */
+  returnMaps: number;
+  /** Maná actual y máximo (por ahora ilimitado). */
+  mana: number;
+  maxMana: number;
+  /** Objetos para revivir a un animal caído. */
+  reviveItems: number;
+  /** Facultades de administrador (no se persisten; se asignan por nombre). */
+  admin?: boolean;
+  adminGodMode?: boolean;
+  /** Última ciudad visitada; se usa para reaparecer al morir. */
+  lastCity?: MapId;
   money: number;
   essences: number;
   skillPoints: number;
@@ -191,7 +260,7 @@ export interface PlayerProfile {
   dir: Direction;
   /** Caído en una mazmorra: espera resurrección o el final de la incursión. No se persiste. */
   downed: boolean;
-  /** Equipo activo: como máximo 3 criaturas (teamSlot 0..2). */
+  /** Equipo activo: como máximo 5 criaturas (teamSlot 0..4). */
   team: CreatureInstance[];
   /** Mochila: todas las criaturas capturadas que no están en el equipo. */
   box: CreatureInstance[];
@@ -220,6 +289,14 @@ export interface WildSpawn {
   maxHp: number;
   aggro: boolean;
   dir: Direction;
+  /** Jefe de mazmorra: el cliente lo dibuja mucho más grande y con nombre especial. */
+  boss?: boolean;
+  /** Escala visual opcional para jefes u otros salvajes especiales. */
+  scale?: number;
+  /** Estados activos del salvaje. */
+  poisoned?: boolean;
+  frozen?: boolean;
+  slowed?: boolean;
 }
 
 export interface NodeState {
@@ -259,6 +336,36 @@ export interface MusicTrackDef {
   durationSec: number;
 }
 
+/* ----------------------------------- Amigos ----------------------------------- */
+
+export interface FriendInfo {
+  id: string;
+  name: string;
+  level: number;
+  role: RoleId;
+  online: boolean;
+  mapId: MapId;
+  channel: number;
+  lastSeen: number;
+}
+
+/** Reseña pública de un jugador para el doble clic / lista de amigos. */
+export interface PlayerInspectProfile {
+  id: string;
+  name: string;
+  role: RoleId;
+  level: number;
+  hp: number;
+  maxHp: number;
+  weapon: WeaponId;
+  weaponLevel: number;
+  mapId: MapId;
+  channel: number;
+  online: boolean;
+  isFriend: boolean;
+  team: Array<{ speciesId: SpeciesId; name: string; level: number }>;
+}
+
 /* ------------------------------------ Party ------------------------------------ */
 
 export interface PartyMemberInfo {
@@ -287,6 +394,8 @@ export interface SummonSnapshot {
   id: string;
   ownerId: string;
   speciesId: SpeciesId;
+  name: string;
+  level: number;
   x: number;
   y: number;
   hp: number;
@@ -296,20 +405,44 @@ export interface SummonSnapshot {
 /* ----------------------------------- Mazmorras ----------------------------------- */
 
 export type DungeonOutcome = 'victory' | 'defeat';
+export type DungeonPuzzleMode = 'runas' | 'laberinto' | 'acertijo';
 
 export interface DungeonStateSnapshot {
   runId: string;
   dungeonId: string;
   name: string;
   phase: 'active' | 'victory' | 'defeat';
+  floor: number;
+  totalFloors: number;
+  floorName: string;
   wave: number;
   totalWaves: number;
   /** Tiempo restante aproximado hasta la próxima oleada (ms) o null. */
   nextWaveInMs: number | null;
+  /** Tiempo restante antes de que se agote la incursión (ms). */
+  timeLeftMs: number;
   enemiesLeft: number;
   altar: { x: number; y: number; hp: number; maxHp: number } | null;
   bossSpawnId: string | null;
   bossName: string | null;
+  /** Rompecabezas cooperativo del sello: runas repartidas por la arena. */
+  puzzle: {
+    mode: DungeonPuzzleMode;
+    title: string;
+    hint: string;
+    total: number;
+    collected: number;
+    runes: Array<{ id: string; x: number; y: number; collected: boolean; order?: number }>;
+  };
+  /** Salida al siguiente nivel: requiere que todo el grupo pise sus runas. */
+  portal: {
+    x: number;
+    y: number;
+    open: boolean;
+    waiting: number;
+    required: number;
+    runes: Array<{ id: string; x: number; y: number; occupied: boolean }>;
+  } | null;
 }
 
 export interface DungeonResultSummary {
@@ -327,5 +460,10 @@ export interface DungeonResultSummary {
   firstClear: boolean;
   /** Estado del altar al terminar (0..1), o null si no aplica. */
   altarRatio: number | null;
+  /** Si el grupo completó el sello de runas de la mazmorra. */
+  puzzleSolved: boolean;
+  floorsCleared?: number;
+  discoveries?: number;
+  synergyBonus?: number;
   durationMs: number;
 }

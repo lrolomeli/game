@@ -5,13 +5,25 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   BALL_PACKS,
   MAPS,
+  MAX_PLAYER_LEVEL,
+  MAX_POTIONS,
+  MAX_RETURN_MAPS,
+  MAX_REVIVE_ITEMS,
+  POTION_PACKS,
+  RETURN_MAP_PACKS,
+  REVIVE_ITEM_PACKS,
   MAX_TEAM_SIZE,
   MAX_WEAPON_LEVEL,
+  MANA_UNLIMITED,
+  attackSkillDamageMultiplier,
+  potionDropChance,
+  potionHealAmount,
   SPECIES,
   SPECIES_LIST,
   STARTER_LEVEL,
   WEAPON_UPGRADES,
   WEAPONS,
+  weaponUpgradeMultiplier,
   acceptQuest,
   awardPlayerXp,
   awardXp,
@@ -54,8 +66,10 @@ import {
   MAX_PARTY_SIZE,
   partyXpMultiplier,
   scaledEnemyCount,
+  type DungeonBossDef,
   type DungeonDef,
   type DungeonOutcome,
+  type DungeonPuzzleMode,
   type DungeonResultSummary,
   type DungeonStateSnapshot,
   type PartyMemberInfo,
@@ -68,6 +82,7 @@ import {
   rollWeaponDamage,
   serializeServerMessage,
   skillCooldownWithPassives,
+  skillManaCost,
   roleThreatMultiplier,
   skillsForRole,
   specialAttackTargets,
@@ -78,6 +93,9 @@ import {
   WEAPONS as WEAPON_CATALOG,
   weaponTargetIds,
   wildAttackDamage,
+  wildProjectileFlightMs,
+  wildProjectileKind,
+  wildRangedAttackRange,
   type AbilityCastMessage,
   type ActiveEffectKind,
   type ActiveEffectState,
@@ -85,11 +103,13 @@ import {
   type ClientMessage,
   type CreatureInstance,
   type Direction,
+  type FriendInfo,
   type GameMapDef,
   type Gender,
   type MapId,
   type NodeState,
   type PlayerEffectState,
+  type PlayerInspectProfile,
   type PlayerProfile,
   type PublicPlayer,
   type RoleId,
@@ -173,19 +193,26 @@ interface WildEntity {
   dungeonRunId?: string;
   isBoss?: boolean;
   nextPulseAt?: number;
+  bossDef?: DungeonBossDef;
+  nextSummonAt?: number;
 }
 
 interface SummonEntity {
   id: string;
+  creatureId: string;
   ownerId: string;
   speciesId: SpeciesId;
+  name: string;
+  level: number;
   x: number;
   y: number;
+  dir: Direction;
   hp: number;
   maxHp: number;
   expiresAt: number;
+  nextMoveAt: number;
   nextAttackAt: number;
-  damage: number;
+  power: number;
 }
 
 interface Party {
@@ -206,16 +233,33 @@ interface DungeonRun {
   phase: 'active' | 'victory' | 'defeat';
   /** Índice de la oleada actual (1..waves.length). */
   waveIndex: number;
+  /** Nivel actual de la mazmorra (1..totalFloors) y oleadas ya lanzadas en este nivel. */
+  floorIndex: number;
+  totalFloors: number;
+  wavesSpawnedOnFloor: number;
   /** Instante en que se lanza la próxima oleada (Infinity mientras haya enemigos). */
   nextWaveAt: number;
   bossSpawned: boolean;
   bossSpawnId: string | null;
+  bossSpawnIds: string[];
+  enragedBossIds: Set<string>;
+  synergyBonus: number;
   altarHp: number;
   altarMaxHp: number;
   scaling: ReturnType<typeof dungeonScaling>;
   returns: Map<string, { mapId: MapId; channel: number; x: number; y: number; dir: Direction }>;
   kills: number;
   xpGained: number;
+  /** Runas del sello repartidas por la arena (rompecabezas cooperativo). */
+  puzzle: Array<{ id: string; x: number; y: number; collected: boolean; order?: number }>;
+  puzzleMode: DungeonPuzzleMode;
+  puzzleSolved: boolean;
+  discoveries: number;
+  /** Portal al siguiente nivel y runas que debe pisar todo el grupo a la vez. */
+  portal: TilePos;
+  portalRunes: TilePos[];
+  portalOpen: boolean;
+  portalWaitingCount: number;
 }
 
 interface Room {
@@ -240,6 +284,7 @@ const DEFAULT_TICK_MS = 250;
 const HEARTBEAT_MS = 10_000;
 const WILD_MOVE_COOLDOWN_MS = 650;
 const WILD_ATTACK_COOLDOWN_MS = 1200;
+const WILD_RANGED_COOLDOWN_MS = 1500;
 const WILD_AGGRO_RADIUS = 1;
 const WILD_CALM_DISTANCE = 10;
 // Primer ataque/paso al enfadarse. Los golpes posteriores NO retrasan estos tiempos.
@@ -276,6 +321,15 @@ function deltaFor(dir: Direction): TilePos {
 
 function manhattan(a: TilePos, b: TilePos): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function distanceToSegment(point: TilePos, a: TilePos, b: TilePos): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lengthSq = dx * dx + dy * dy;
+  if (lengthSq === 0) return Math.hypot(point.x - a.x, point.y - a.y);
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq));
+  return Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy));
 }
 
 function cloneCreature(c: CreatureInstance): CreatureInstance {
@@ -317,6 +371,7 @@ function toWildSpawn(wild: WildEntity): WildSpawn {
     maxHp: wild.maxHp,
     aggro: wild.aggro,
     dir: wild.dir,
+    ...(wild.isBoss ? { boss: true, scale: 3.8 } : {}),
   };
 }
 
@@ -577,6 +632,12 @@ export class GameServer {
         case 'heal:request':
           this.handleHeal(session);
           break;
+        case 'potion:use':
+          this.handleUsePotion(session);
+          break;
+        case 'return:useMap':
+          this.handleUseReturnMap(session);
+          break;
         case 'quest:accept':
           this.handleQuestAccept(session, message.questId);
           break;
@@ -585,6 +646,18 @@ export class GameServer {
           break;
         case 'shop:buyBalls':
           this.handleBuyBalls(session, message.quantity);
+          break;
+        case 'shop:buyPotions':
+          this.handleBuyPotions(session, message.quantity);
+          break;
+        case 'shop:buyMaps':
+          this.handleBuyMaps(session, message.quantity);
+          break;
+        case 'shop:buyRevives':
+          this.handleBuyRevives(session, message.quantity);
+          break;
+        case 'creature:revive':
+          this.handleReviveCreature(session, message.creatureId);
           break;
         case 'weapon:upgrade':
           this.handleWeaponUpgrade(session);
@@ -609,6 +682,33 @@ export class GameServer {
           break;
         case 'dungeon:enter':
           this.handleDungeonEnter(session, message.dungeonId);
+          break;
+        case 'friend:add':
+          this.handleFriendAdd(session, message.targetName);
+          break;
+        case 'friend:remove':
+          this.handleFriendRemove(session, message.friendId);
+          break;
+        case 'player:inspect':
+          this.handlePlayerInspect(session, message.playerId);
+          break;
+        case 'admin:setLevel':
+          this.handleAdminSetLevel(session, message.level);
+          break;
+        case 'admin:god':
+          this.handleAdminGod(session, message.enabled);
+          break;
+        case 'admin:killAll':
+          this.handleAdminKillAll(session);
+          break;
+        case 'admin:teleport':
+          this.handleAdminTeleport(session, message.mapId);
+          break;
+        case 'admin:heal':
+          this.handleAdminHeal(session);
+          break;
+        case 'admin:resources':
+          this.handleAdminResources(session);
           break;
       }
     } catch (error) {
@@ -647,9 +747,118 @@ export class GameServer {
       } catch (error) {
         this.log(`No se pudo guardar al desconectar ${profile.name}: ${(error as Error).message}`);
       }
+      this.notifyFriends(profile.id);
       this.log(`Salió ${profile.name}`);
     }
     this.sessions.delete(session);
+  }
+
+  /* ---------------------------------- Administración ---------------------------------- */
+
+  private isAdminName(name: string): boolean {
+    const configured = process.env.ADMIN_NAMES?.trim() || 'Pelon';
+    return configured
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+      .includes(name.trim().toLowerCase());
+  }
+
+  private requireAdmin(session: Session): PlayerProfile | null {
+    const profile = session.profile;
+    if (!profile?.admin) {
+      this.sendError(session, 'FORBIDDEN', 'Sólo un administrador puede usar este poder.');
+      return null;
+    }
+    return profile;
+  }
+
+  private handleAdminSetLevel(session: Session, level: number): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    const target = Math.max(1, Math.min(MAX_PLAYER_LEVEL, Math.floor(level)));
+    profile.level = target;
+    profile.xp = 0;
+    profile.skillPoints = Math.max(0, target - spentSkillPoints(profile.skills));
+    profile.maxHp = maxHpWithSkills(profile);
+    profile.hp = profile.maxHp;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    if (profile.adminGodMode) profile.adminGodMode = true;
+    this.sendNotice(session, `Nivel de administrador fijado en ${target}.`, 'good');
+    this.notifyFriends(profile.id);
+    const party = this.partyOf(profile.id);
+    if (party) this.pushParty(party);
+  }
+
+  private handleAdminGod(session: Session, enabled: boolean): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    profile.adminGodMode = enabled;
+    this.sendProfile(session);
+    this.sendNotice(session, enabled ? 'Modo Dios activado: no recibirás daño.' : 'Modo Dios desactivado.', 'info');
+  }
+
+  private handleAdminKillAll(session: Session): void {
+    this.requireAdmin(session);
+    const room = this.currentRoom(session);
+    if (!room) return;
+    const wilds = [...room.wilds.values()];
+    for (const wild of wilds) {
+      this.onDungeonWildDefeated(room, wild);
+      room.wilds.delete(wild.id);
+      this.broadcast(room, { type: 'wild:removed', spawnId: wild.id, reason: 'fainted' });
+    }
+    this.broadcast(room, {
+      type: 'notice',
+      message: `Administrador eliminó ${wilds.length} monstruo${wilds.length === 1 ? '' : 's'} de la sala.`,
+      tone: 'warn',
+    });
+    const run = room.key.startsWith('dungeon:') ? this.dungeonRuns.get(room.key) : null;
+    if (run) this.sendDungeonState(room, run);
+  }
+
+  private handleAdminTeleport(session: Session, rawMapId: string): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    if (!Object.prototype.hasOwnProperty.call(MAPS, rawMapId)) {
+      this.sendError(session, 'UNKNOWN_MAP', 'Ese mapa no existe.');
+      return;
+    }
+    const mapId = rawMapId as MapId;
+    const map = MAPS[mapId];
+    if (map.instanceOnly) {
+      this.sendError(session, 'INSTANCE_MAP', 'No puedes teletransportarte directamente a una arena instanciada.');
+      return;
+    }
+    this.runByPlayer.delete(profile.id);
+    const channel = Math.min(Math.max(1, profile.channel), map.channels);
+    this.relocatePlayer(session, mapId, channel, map.spawn.x, map.spawn.y, map.spawn.dir);
+    this.sendNotice(session, `Administrador: teletransportado a ${map.name}.`, 'good');
+  }
+
+  private handleAdminHeal(session: Session): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    profile.hp = profile.maxHp;
+    if (profile.maxMana < MANA_UNLIMITED) profile.mana = profile.maxMana;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(session, 'Vida restaurada al máximo.', 'good');
+  }
+
+  private handleAdminResources(session: Session): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    profile.money += 50000;
+    profile.essences += 500;
+    profile.animabolas += 99;
+    profile.potions = Math.min(MAX_POTIONS, (profile.potions ?? 0) + 99);
+    profile.returnMaps = Math.min(MAX_RETURN_MAPS, (profile.returnMaps ?? 0) + 19);
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(session, 'Administrador: recursos añadidos (+50000 monedas, +500 esencias, +99 animabolas, +99 pociones, +19 mapas).', 'good');
   }
 
   /* ---------------------------------- Utilidades ---------------------------------- */
@@ -863,7 +1072,8 @@ export class GameServer {
 
   private pushPartyForPlayer(playerId: string): void {
     const party = this.partyOf(playerId);
-    if (party) this.pushParty(party, playerId);
+    // Se envía a todos los miembros para que la vida del panel de party quede sincronizada.
+    if (party) this.pushParty(party);
   }
 
   /* ---------------------------------- Mazmorras ---------------------------------- */
@@ -877,22 +1087,279 @@ export class GameServer {
     return `dungeon:${runId}`;
   }
 
+  private dungeonFloorRanges(def: DungeonDef): Array<{ start: number; end: number }> {
+    const total = Math.max(1, def.waves.length);
+    const floors = 3;
+    const base = Math.floor(total / floors);
+    const remainder = total % floors;
+    const ranges: Array<{ start: number; end: number }> = [];
+    let cursor = 0;
+    for (let i = 0; i < floors; i++) {
+      const size = Math.max(1, base + (i < remainder ? 1 : 0));
+      ranges.push({ start: cursor, end: Math.min(total, cursor + size) });
+      cursor += size;
+    }
+    return ranges;
+  }
+
+  private dungeonFloorMode(floor: number): DungeonPuzzleMode {
+    return floor >= 3 ? 'acertijo' : floor === 2 ? 'laberinto' : 'runas';
+  }
+
+  private dungeonPuzzleMeta(mode: DungeonPuzzleMode): { title: string; hint: string } {
+    if (mode === 'acertijo') {
+      return {
+        title: 'Acertijo de las runas',
+        hint: 'Pisa las runas en orden: 1, 2, 3... Si fallas el orden, el sello se reinicia.',
+      };
+    }
+    if (mode === 'laberinto') {
+      return {
+        title: 'Laberinto del sello',
+        hint: 'Las runas se ocultan en los rincones más lejanos de la arena. Explora el laberinto.',
+      };
+    }
+    return {
+      title: 'Sello de runas',
+      hint: 'Recoge todas las runas repartidas por la arena para despertar al guardián.',
+    };
+  }
+
+  private dungeonFloorName(run: DungeonRun): string {
+    return `Nivel ${run.floorIndex}/${run.totalFloors} · ${this.dungeonPuzzleMeta(run.puzzleMode).title}`;
+  }
+
+  private currentFloorBosses(run: DungeonRun): DungeonBossDef[] {
+    const baseList = run.def.bosses && run.def.bosses.length > 0 ? run.def.bosses : [run.def.boss];
+    if (run.floorIndex >= run.totalFloors) return baseList;
+    const base = baseList[(run.floorIndex - 1) % baseList.length]!;
+    const guardianName =
+      run.floorIndex === 1 ? `Guardián de las Runas de ${run.def.name}` : `Guardián del Laberinto de ${run.def.name}`;
+    const baseHp = base.hpMultiplier ?? 8;
+    const baseDamage = base.damageMultiplier ?? 1.5;
+    return [
+      {
+        ...base,
+        name: guardianName,
+        level: Math.max(1, Math.round(Math.max(base.level, run.scaling.enemyLevel) * 0.82)),
+        hpMultiplier: Math.max(3, baseHp * 0.48),
+        damageMultiplier: baseDamage * 0.85,
+        enrageAt: base.enrageAt !== undefined ? Math.min(0.9, base.enrageAt + 0.12) : undefined,
+        enrageAdds: base.enrageAdds?.map((add) => ({ ...add, count: Math.max(1, Math.ceil(add.count * 0.5)) })),
+        summonAdds: base.summonAdds?.map((add) => ({ ...add, count: Math.max(1, Math.ceil(add.count * 0.5)) })),
+      },
+    ];
+  }
+
+  private currentFloorBoss(run: DungeonRun): DungeonBossDef {
+    return this.currentFloorBosses(run)[0]!;
+  }
+
   private sendDungeonState(room: Room, run: DungeonRun): void {
     const now = Date.now();
+    const meta = this.dungeonPuzzleMeta(run.puzzleMode);
+    const aliveProfiles = [...room.sessions.values()]
+      .map((session) => session.profile)
+      .filter((profile): profile is NonNullable<typeof profile> => Boolean(profile && !profile.downed));
+    const occupiedRunes = new Set<string>();
+    for (const profile of aliveProfiles) {
+      if (run.portalRunes.some((rune) => rune.x === profile.x && rune.y === profile.y)) {
+        occupiedRunes.add(`${profile.x},${profile.y}`);
+      }
+    }
     const state: DungeonStateSnapshot = {
       runId: run.id,
       dungeonId: run.dungeonId,
       name: run.def.name,
       phase: run.phase,
+      floor: run.floorIndex,
+      totalFloors: run.totalFloors,
+      floorName: this.dungeonFloorName(run),
       wave: run.waveIndex,
-      totalWaves: run.def.waves.length + 1,
+      totalWaves: run.def.waves.length,
       nextWaveInMs: run.nextWaveAt === Infinity ? null : Math.max(0, run.nextWaveAt - now),
+      timeLeftMs: Math.max(0, run.def.timeLimitMs - (now - run.startedAt)),
       enemiesLeft: room.wilds.size,
       altar: { x: run.def.altar.x, y: run.def.altar.y, hp: run.altarHp, maxHp: run.altarMaxHp },
       bossSpawnId: run.bossSpawnId,
-      bossName: run.bossSpawnId ? run.def.boss.name : null,
+      bossName: run.bossSpawnId ? this.currentFloorBosses(run).map((boss) => boss.name).join(' y ') : null,
+      puzzle: {
+        mode: run.puzzleMode,
+        title: meta.title,
+        hint: meta.hint,
+        total: run.puzzle.length,
+        collected: run.puzzle.filter((rune) => rune.collected).length,
+        runes: run.puzzle.map((rune) => ({ ...rune })),
+      },
+      portal: {
+        x: run.portal.x,
+        y: run.portal.y,
+        open: run.portalOpen,
+        waiting: run.portalWaitingCount,
+        required: aliveProfiles.length,
+        runes: run.portalRunes.map((rune, index) => ({
+          id: `portal-${index + 1}`,
+          x: rune.x,
+          y: rune.y,
+          occupied: occupiedRunes.has(`${rune.x},${rune.y}`),
+        })),
+      },
     };
     this.broadcast(room, { type: 'dungeon:state', state });
+  }
+
+  /** Elige casillas alcanzables y repartidas para el sello de runas del nivel. */
+  private createDungeonPuzzle(
+    map: GameMapDef,
+    count: number,
+    mode: DungeonPuzzleMode = 'runas',
+  ): Array<{ id: string; x: number; y: number; collected: boolean; order?: number }> {
+    const start = map.spawn;
+    const distances = new Map<string, number>();
+    const queue: TilePos[] = [{ x: start.x, y: start.y }];
+    distances.set(`${start.x},${start.y}`, 0);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const curDist = distances.get(`${cur.x},${cur.y}`) ?? 0;
+      for (const [dx, dy] of [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ] as const) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const key = `${nx},${ny}`;
+        if (!isWalkable(map, nx, ny) || distances.has(key)) continue;
+        distances.set(key, curDist + 1);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    const candidates: Array<TilePos & { d: number }> = [];
+    for (const [key, d] of distances) {
+      if (d < 3) continue;
+      const [x, y] = key.split(',').map(Number);
+      candidates.push({ x: x!, y: y!, d });
+    }
+    if (mode === 'laberinto') {
+      candidates.sort((a, b) => b.d - a.d + (this.options.rng() - 0.5) * 0.01);
+    } else {
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(this.options.rng() * (i + 1));
+        const tmp = candidates[i]!;
+        candidates[i] = candidates[j]!;
+        candidates[j] = tmp;
+      }
+    }
+    const chosen: TilePos[] = [];
+    const wanted = Math.max(1, Math.min(count, candidates.length));
+    const minDistance = Math.max(2, Math.floor(Math.min(map.width, map.height) / 8));
+    for (const candidate of candidates) {
+      if (chosen.length >= wanted) break;
+      if (chosen.every((p) => Math.abs(p.x - candidate.x) + Math.abs(p.y - candidate.y) >= minDistance)) {
+        chosen.push({ x: candidate.x, y: candidate.y });
+      }
+    }
+    for (const candidate of candidates) {
+      if (chosen.length >= wanted) break;
+      if (!chosen.some((p) => p.x === candidate.x && p.y === candidate.y)) {
+        chosen.push({ x: candidate.x, y: candidate.y });
+      }
+    }
+    return chosen.map((point, index) => ({
+      id: `runa-${index + 1}`,
+      x: point.x,
+      y: point.y,
+      collected: false,
+      ...(mode === 'acertijo' ? { order: index + 1 } : {}),
+    }));
+  }
+
+  private createDungeonPortal(
+    map: GameMapDef,
+    puzzle: Array<{ x: number; y: number }>,
+    maxParty: number,
+    altar: TilePos,
+  ): { center: TilePos; runes: TilePos[] } {
+    const start = map.spawn;
+    const seen = new Set<string>([`${start.x},${start.y}`]);
+    const queue: TilePos[] = [{ x: start.x, y: start.y }];
+    const reachable: TilePos[] = [];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (Math.abs(cur.x - start.x) + Math.abs(cur.y - start.y) >= 4) reachable.push(cur);
+      for (const [dx, dy] of [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ] as const) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const key = `${nx},${ny}`;
+        if (!isWalkable(map, nx, ny) || seen.has(key)) continue;
+        seen.add(key);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    for (let i = reachable.length - 1; i > 0; i--) {
+      const j = Math.floor(this.options.rng() * (i + 1));
+      [reachable[i], reachable[j]] = [reachable[j]!, reachable[i]!];
+    }
+    const blocked = new Set(puzzle.map((rune) => `${rune.x},${rune.y}`));
+    blocked.add(`${altar.x},${altar.y}`);
+    blocked.add(`${start.x},${start.y}`);
+    const free = (x: number, y: number): boolean => {
+      const key = `${x},${y}`;
+      return !blocked.has(key) && isWalkable(map, x, y) && !exitAt(map, x, y);
+    };
+    for (const center of reachable) {
+      if (!free(center.x, center.y)) continue;
+      const attemptBlocked = new Set(blocked);
+      const runes: TilePos[] = [];
+      const spots: TilePos[] = [];
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const dist = Math.abs(dx) + Math.abs(dy);
+          if (dist <= 2) spots.push({ x: center.x + dx, y: center.y + dy });
+        }
+      }
+      spots.sort((a, b) => {
+        const da = Math.abs(a.x - center.x) + Math.abs(a.y - center.y);
+        const db = Math.abs(b.x - center.x) + Math.abs(b.y - center.y);
+        return da - db || Math.abs(a.x - center.x) - Math.abs(b.x - center.x);
+      });
+      for (const spot of spots) {
+        if (runes.length >= maxParty) break;
+        const key = `${spot.x},${spot.y}`;
+        if (attemptBlocked.has(key) || !free(spot.x, spot.y)) continue;
+        attemptBlocked.add(key);
+        runes.push(spot);
+      }
+      if (runes.length >= maxParty) return { center, runes };
+    }
+    const fallbackRunes: TilePos[] = [];
+    for (const point of reachable) {
+      const key = `${point.x},${point.y}`;
+      if (blocked.has(key) || !free(point.x, point.y)) continue;
+      blocked.add(key);
+      fallbackRunes.push(point);
+      if (fallbackRunes.length >= maxParty) break;
+    }
+    return { center: fallbackRunes[0] ?? start, runes: fallbackRunes };
+  }
+
+  private setupDungeonFloor(run: DungeonRun, map: GameMapDef, floor: number): void {
+    run.floorIndex = floor;
+    run.puzzleMode = this.dungeonFloorMode(floor);
+    run.puzzle = this.createDungeonPuzzle(map, 3 + floor, run.puzzleMode);
+    run.puzzleSolved = false;
+    const portal = this.createDungeonPortal(map, run.puzzle, run.def.maxParty, run.def.altar);
+    run.portal = portal.center;
+    run.portalRunes = portal.runes;
+    run.portalOpen = false;
+    run.portalWaitingCount = 0;
   }
 
   private addThreat(wild: WildEntity, playerId: string, amount: number): void {
@@ -915,34 +1382,221 @@ export class GameServer {
     }
   }
 
-  private spawnSummon(session: Session, room: Room, power: number, now: number): void {
+  private spawnSummon(
+    session: Session,
+    room: Room,
+    power: number,
+    durationMs: number,
+    now: number,
+  ): void {
     const profile = session.profile!;
     this.removeSummonsOfOwner(room, profile.id, 'replaced');
-    const level = profile.level;
-    const maxHp = Math.round((20 + level * 4) * power);
-    const summon: SummonEntity = {
-      id: randomUUID(),
-      ownerId: profile.id,
-      speciesId: 'espinillo',
-      x: profile.x,
-      y: profile.y,
-      hp: maxHp,
-      maxHp,
-      expiresAt: now + 15_000,
-      nextAttackAt: now + 1200,
-      damage: Math.max(4, Math.round((8 + level * 2) * power)),
-    };
-    room.summons.set(summon.id, summon);
-    const snapshot: SummonSnapshot = {
-      id: summon.id,
-      ownerId: summon.ownerId,
-      speciesId: summon.speciesId,
-      x: summon.x,
-      y: summon.y,
-      hp: summon.hp,
-      maxHp: summon.maxHp,
-    };
-    this.broadcast(room, { type: 'summon:spawned', summon: snapshot });
+    const map = getMap(room.mapId);
+    const chosen = profile.team
+      .filter((c) => !c.fallen)
+      .sort((a, b) => (a.teamSlot ?? 0) - (b.teamSlot ?? 0));
+    const count = chosen.length;
+    const occupied = new Set<string>();
+    for (const wild of room.wilds.values()) occupied.add(`${wild.x},${wild.y}`);
+    for (const existing of room.summons.values()) occupied.add(`${existing.x},${existing.y}`);
+    for (const other of room.sessions.values()) {
+      const p = other.profile;
+      if (p) occupied.add(`${p.x},${p.y}`);
+    }
+    const offsets: TilePos[] = [];
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const dist = Math.abs(dx) + Math.abs(dy);
+        if (dist >= 1 && dist <= 3) offsets.push({ x: dx, y: dy });
+      }
+    }
+    offsets.sort((a, b) => {
+      const da = Math.abs(a.x) + Math.abs(a.y);
+      const db = Math.abs(b.x) + Math.abs(b.y);
+      return da - db || Math.abs(b.x) - Math.abs(a.x) || b.y - a.y;
+    });
+    const spots: TilePos[] = [];
+    for (const offset of offsets) {
+      if (spots.length >= count) break;
+      const x = profile.x + offset.x;
+      const y = profile.y + offset.y;
+      const key = `${x},${y}`;
+      if (occupied.has(key)) continue;
+      if (!isWalkable(map, x, y) || exitAt(map, x, y)) continue;
+      occupied.add(key);
+      spots.push({ x, y });
+    }
+    for (let i = 0; i < count; i++) {
+      const creature = chosen[i]!;
+      const summonLevel = Math.max(profile.level, creature.level);
+      const spot = spots[i] ?? spots[spots.length - 1] ?? { x: profile.x, y: profile.y };
+      const maxHp = Math.round((20 + summonLevel * 4) * power);
+      const summon: SummonEntity = {
+        id: randomUUID(),
+        creatureId: creature.id,
+        ownerId: profile.id,
+        speciesId: creature.speciesId,
+        name: creature.name,
+        level: summonLevel,
+        x: spot.x,
+        y: spot.y,
+        dir: profile.dir,
+        hp: maxHp,
+        maxHp,
+        expiresAt: now + durationMs,
+        nextMoveAt: now + 320 + i * 60,
+        nextAttackAt: now + 900 + i * 80,
+        power,
+      };
+      room.summons.set(summon.id, summon);
+      const snapshot: SummonSnapshot = {
+        id: summon.id,
+        ownerId: summon.ownerId,
+        speciesId: summon.speciesId,
+        name: summon.name,
+        level: summon.level,
+        x: summon.x,
+        y: summon.y,
+        hp: summon.hp,
+        maxHp: summon.maxHp,
+      };
+      this.broadcast(room, { type: 'summon:spawned', summon: snapshot });
+    }
+  }
+
+  private tickSummons(room: Room, now: number): void {
+    if (room.summons.size === 0) return;
+    const map = getMap(room.mapId);
+    for (const summon of [...room.summons.values()]) {
+      if (!room.summons.has(summon.id)) continue;
+      if (now >= summon.expiresAt) {
+        room.summons.delete(summon.id);
+        this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'expired' });
+        continue;
+      }
+      const ownerSession = room.sessions.get(summon.ownerId);
+      const owner = ownerSession?.profile;
+      if (!ownerSession || !owner || owner.downed) {
+        room.summons.delete(summon.id);
+        this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'run-ended' });
+        continue;
+      }
+
+      let target: WildEntity | null = null;
+      if (!map.friendlyWilds) {
+        let best = Infinity;
+        for (const wild of room.wilds.values()) {
+          if (wild.hp <= 0) continue;
+          const dist = manhattan(wild, summon);
+          if (dist < best) {
+            best = dist;
+            target = wild;
+          }
+        }
+      }
+
+      if (!target) {
+        if (now < summon.nextMoveAt) continue;
+        if (manhattan(owner, summon) <= 2) continue;
+        const blocked = new Set<string>();
+        for (const wild of room.wilds.values()) blocked.add(`${wild.x},${wild.y}`);
+        for (const other of room.summons.values()) {
+          if (other.id !== summon.id) blocked.add(`${other.x},${other.y}`);
+        }
+        for (const other of room.sessions.values()) {
+          const p = other.profile;
+          if (p && p.id !== summon.ownerId) blocked.add(`${p.x},${p.y}`);
+        }
+        const dir = nextChaseStep(map, summon, owner, blocked);
+        if (!dir) {
+          summon.nextMoveAt = now + 350;
+          continue;
+        }
+        const delta = deltaFor(dir);
+        const nx = summon.x + delta.x;
+        const ny = summon.y + delta.y;
+        if (!isWalkable(map, nx, ny) || exitAt(map, nx, ny)) {
+          summon.nextMoveAt = now + 350;
+          continue;
+        }
+        summon.x = nx;
+        summon.y = ny;
+        summon.dir = dir;
+        summon.nextMoveAt = now + 420 + Math.floor(this.options.rng() * 140);
+        this.broadcast(room, { type: 'summon:moved', summonId: summon.id, x: nx, y: ny });
+        continue;
+      }
+
+      const dist = manhattan(target, summon);
+      if (dist <= 1) {
+        if (now < summon.nextAttackAt) continue;
+        summon.nextAttackAt = now + 850 + Math.floor(this.options.rng() * 180);
+        const upgrade = weaponUpgradeMultiplier(owner.weaponLevel);
+        const levelPart = (8 + summon.level * 2) * upgrade;
+        const weaponPart = rollWeaponDamage(owner.weapon, owner.weaponLevel, owner.level, this.options.rng);
+        const damage = Math.max(
+          1,
+          Math.round((levelPart + weaponPart * 0.75) * summon.power * (0.95 + 0.1 * this.options.rng())),
+        );
+        target.hp = Math.max(0, target.hp - damage);
+        target.aggro = true;
+        target.targetId = owner.id;
+        target.expiresAt = now + room.wildTtlMs;
+        this.addThreat(target, owner.id, damage * 0.8);
+        const hit: AttackHit = { spawnId: target.id, damage, hp: target.hp, defeated: target.hp <= 0 };
+        this.broadcast(room, {
+          type: 'summon:attacked',
+          summonId: summon.id,
+          ownerId: summon.ownerId,
+          hits: [hit],
+        });
+        if (target.hp <= 0) {
+          this.onDungeonWildDefeated(room, target);
+          const notices: string[] = [];
+          this.applyHuntRewards(ownerSession, target, false, notices);
+          room.wilds.delete(target.id);
+          room.summons.delete(summon.id);
+          this.broadcast(room, { type: 'wild:removed', spawnId: target.id, reason: 'fainted' });
+          this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'expired' });
+          this.commitProfile(ownerSession);
+          this.sendProfile(ownerSession);
+          this.sendNotices(ownerSession, notices, 'good');
+        } else {
+          this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(target) });
+        }
+        continue;
+      }
+
+      if (now < summon.nextMoveAt) continue;
+      const blocked = new Set<string>();
+      for (const wild of room.wilds.values()) {
+        if (wild.id !== target.id) blocked.add(`${wild.x},${wild.y}`);
+      }
+      for (const other of room.summons.values()) {
+        if (other.id !== summon.id) blocked.add(`${other.x},${other.y}`);
+      }
+      for (const other of room.sessions.values()) {
+        const p = other.profile;
+        if (p) blocked.add(`${p.x},${p.y}`);
+      }
+      const dir = nextChaseStep(map, summon, target, blocked);
+      if (!dir) {
+        summon.nextMoveAt = now + 350;
+        continue;
+      }
+      const delta = deltaFor(dir);
+      const nx = summon.x + delta.x;
+      const ny = summon.y + delta.y;
+      if (!isWalkable(map, nx, ny) || exitAt(map, nx, ny)) {
+        summon.nextMoveAt = now + 350;
+        continue;
+      }
+      summon.x = nx;
+      summon.y = ny;
+      summon.dir = dir;
+      summon.nextMoveAt = now + 420 + Math.floor(this.options.rng() * 140);
+      this.broadcast(room, { type: 'summon:moved', summonId: summon.id, x: nx, y: ny });
+    }
   }
 
 
@@ -1117,19 +1771,159 @@ export class GameServer {
     }
   }
 
-  private handleDungeonEnter(session: Session, dungeonId: string): void {
+  /* ----------------------------------- Amigos ----------------------------------- */
+
+  private friendsFor(playerId: string): FriendInfo[] {
+    const rows = this.db.getFriendSummaries(playerId);
+    return rows
+      .map((row) => {
+        const active = this.activeByPlayerId.get(row.id);
+        const online = Boolean(active && active.alive && active.profile);
+        const profile = active?.profile;
+        return {
+          id: row.id,
+          name: profile?.name ?? row.name,
+          level: profile?.level ?? row.level,
+          role: (profile?.role ?? row.role) as RoleId,
+          online,
+          mapId: (profile?.mapId ?? row.mapId) as MapId,
+          channel: profile?.channel ?? row.channel,
+          lastSeen: row.lastSeen,
+        };
+      })
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+  }
+
+  private sendFriends(session: Session): void {
+    if (!session.profile) return;
+    this.send(session, { type: 'friends:updated', friends: this.friendsFor(session.profile.id) });
+  }
+
+  /** Actualiza la lista de amigos de todos los contactos en línea de este jugador. */
+  private notifyFriends(playerId: string): void {
+    const friendIds = this.db.getFriendSummaries(playerId).map((row) => row.id);
+    for (const friendId of friendIds) {
+      const friendSession = this.activeByPlayerId.get(friendId);
+      if (friendSession) this.sendFriends(friendSession);
+    }
+  }
+
+  private handleFriendAdd(session: Session, rawName: string): void {
     const profile = session.profile!;
-    if (this.runOf(profile.id)) {
-      this.sendError(session, 'ALREADY_IN_DUNGEON', 'Ya estás dentro de una mazmorra.');
+    const nameResult = validateName(rawName);
+    if (!nameResult.ok) {
+      this.sendError(session, 'INVALID_NAME', nameResult.message);
       return;
     }
-    if (!this.nearNpc(session, 'dungeon')) {
-      this.sendError(session, 'TOO_FAR', 'Acércate al Capitán Dorn en Villa Raíz para entrar en la Defensa.');
+    const targetId = this.db.getPlayerIdByName(nameResult.name);
+    if (!targetId) {
+      this.sendError(session, 'PLAYER_NOT_FOUND', `No existe ningún héroe llamado ${nameResult.name}.`);
       return;
+    }
+    if (targetId === profile.id) {
+      this.sendError(session, 'SELF_FRIEND', 'No puedes agregarte a ti mismo como amigo.');
+      return;
+    }
+    if (this.db.areFriends(profile.id, targetId)) {
+      this.sendNotice(session, `${nameResult.name} ya está en tu lista de amigos.`, 'info');
+      this.sendFriends(session);
+      return;
+    }
+    this.db.addFriend(profile.id, targetId);
+    this.sendFriends(session);
+    const targetSession = this.activeByPlayerId.get(targetId);
+    if (targetSession?.profile) {
+      this.sendFriends(targetSession);
+      this.sendNotice(targetSession, `${profile.name} te ha añadido como amigo.`, 'info');
+    }
+    this.sendNotice(session, `${nameResult.name} añadido a tu lista de amigos.`, 'good');
+  }
+
+  private handleFriendRemove(session: Session, friendId: string): void {
+    const profile = session.profile!;
+    const friend = this.db.getPlayer(friendId);
+    this.db.removeFriend(profile.id, friendId);
+    this.sendFriends(session);
+    const targetSession = this.activeByPlayerId.get(friendId);
+    if (targetSession?.profile) {
+      this.sendFriends(targetSession);
+      this.sendNotice(targetSession, `${profile.name} te ha eliminado de su lista de amigos.`, 'info');
+    }
+    this.sendNotice(session, `${friend?.name ?? 'Amigo'} eliminado de tu lista.`, 'info');
+  }
+
+  private handlePlayerInspect(session: Session, targetId: string): void {
+    const actor = session.profile!;
+    const targetSession = this.activeByPlayerId.get(targetId);
+    const target = targetSession?.profile ?? this.db.getPlayer(targetId);
+    if (!target) {
+      this.sendError(session, 'PLAYER_NOT_FOUND', 'Ese héroe ya no existe.');
+      return;
+    }
+    const online = Boolean(targetSession?.alive && targetSession.profile);
+    const inspect: PlayerInspectProfile = {
+      id: target.id,
+      name: target.name,
+      role: target.role,
+      level: target.level,
+      hp: target.hp,
+      maxHp: target.maxHp,
+      weapon: target.weapon,
+      weaponLevel: target.weaponLevel,
+      mapId: target.mapId,
+      channel: target.channel,
+      online,
+      isFriend: this.db.areFriends(actor.id, target.id),
+      team: target.team.map((creature) => ({
+        speciesId: creature.speciesId,
+        name: creature.name,
+        level: creature.level,
+      })),
+    };
+    this.send(session, { type: 'player:profile', profile: inspect });
+  }
+
+  private handleDungeonEnter(session: Session, dungeonId: string): void {
+    const profile = session.profile!;
+    const previousRunKey = this.runByPlayer.get(profile.id);
+    if (previousRunKey) {
+      const previousRun = this.dungeonRuns.get(previousRunKey);
+      const previousRoom = this.rooms.get(previousRunKey);
+      const stillActive = Boolean(
+        previousRun &&
+          previousRun.phase === 'active' &&
+          previousRoom &&
+          previousRoom.sessions.has(profile.id),
+      );
+      if (stillActive) {
+        this.sendError(session, 'ALREADY_IN_DUNGEON', 'Ya estás dentro de una mazmorra.');
+        return;
+      }
+      // Incursión terminada o sala huérfana: limpia la marca para permitir volver a entrar.
+      this.runByPlayer.delete(profile.id);
+      if (profile.mapId === 'plaza-sitiada') {
+        const town = MAPS['villa-raiz'];
+        profile.mapId = 'villa-raiz';
+        profile.channel = Math.min(profile.channel, town.channels);
+        profile.x = town.spawn.x;
+        profile.y = town.spawn.y;
+        profile.dir = town.spawn.dir;
+        this.sendProfile(session);
+      }
     }
     const def = getDungeon(dungeonId);
     if (!def) {
       this.sendError(session, 'UNKNOWN_DUNGEON', 'Esa mazmorra no existe.');
+      return;
+    }
+    const currentMap = getMap(profile.mapId);
+    const dungeonNpcs = currentMap.npcs.filter((npc) => npc.kind === 'dungeon');
+    const nearNpc = dungeonNpcs.find((npc) => isAdjacent(profile, npc));
+    const nearMatchingNpc = nearNpc && (!nearNpc.dungeonId || nearNpc.dungeonId === dungeonId);
+    if (!nearMatchingNpc) {
+      const targetNpc = dungeonNpcs.find((npc) => npc.dungeonId === dungeonId) ?? nearNpc;
+      const npcName = targetNpc?.name ?? 'el guardián de la mazmorra';
+      this.sendError(session, 'TOO_FAR', `Acércate a ${npcName} en ${currentMap.name} para entrar en ${def.name}.`);
       return;
     }
     const party = this.partyOf(profile.id);
@@ -1137,9 +1931,10 @@ export class GameServer {
       ? party.memberIds.filter((id) => this.activeByPlayerId.has(id) && this.activeByPlayerId.get(id)!.profile)
       : [];
     const memberSessions = memberIds.map((id) => this.activeByPlayerId.get(id)!);
+    if (profile.admin && memberSessions.length === 0) memberSessions.push(session);
     const levels = memberSessions.map((s) => s.profile!.level);
     const check = canEnterDungeon(def, levels, memberSessions.length);
-    if (!check.ok) {
+    if (!check.ok && !profile.admin) {
       this.sendError(session, check.code, check.message);
       return;
     }
@@ -1148,6 +1943,9 @@ export class GameServer {
     const room = this.getOrCreateRoomKey(this.dungeonRoomKey(runId), def.arenaMapId, 1);
     const averageLevel = levels.reduce((a, b) => a + b, 0) / Math.max(1, levels.length);
     const scaling = dungeonScaling(def, memberSessions.length, averageLevel);
+    const arenaForRun = getMap(def.arenaMapId);
+    const distinctRoles = new Set(memberSessions.map((member) => member.profile!.role)).size;
+    const synergyBonus = Math.min(0.4, Math.max(0, distinctRoles - 1) * 0.1);
     const run: DungeonRun = {
       id: runId,
       partyId: party?.id ?? '',
@@ -1157,16 +1955,31 @@ export class GameServer {
       startedAt: now,
       phase: 'active',
       waveIndex: 0,
+      floorIndex: 1,
+      totalFloors: 3,
+      wavesSpawnedOnFloor: 0,
       nextWaveAt: now + def.startDelayMs,
       bossSpawned: false,
       bossSpawnId: null,
+      bossSpawnIds: [],
+      enragedBossIds: new Set(),
+      synergyBonus,
       altarHp: def.altar.maxHp,
       altarMaxHp: def.altar.maxHp,
       scaling,
       returns: new Map(),
       kills: 0,
       xpGained: 0,
+      puzzle: [],
+      puzzleMode: 'runas',
+      puzzleSolved: false,
+      discoveries: 0,
+      portal: { x: arenaForRun.spawn.x, y: arenaForRun.spawn.y },
+      portalRunes: [],
+      portalOpen: false,
+      portalWaitingCount: 0,
     };
+    this.setupDungeonFloor(run, arenaForRun, 1);
     const offsets: Array<[number, number]> = [
       [0, 0],
       [1, 0],
@@ -1174,7 +1987,8 @@ export class GameServer {
       [-1, 0],
       [0, -1],
     ];
-    const base = { x: 11, y: 12 };
+    const arenaMap = arenaForRun;
+    const base = { x: arenaMap.spawn.x, y: arenaMap.spawn.y };
     const placed: TilePos[] = [];
     for (const memberSession of memberSessions) {
       const memberProfile = memberSession.profile!;
@@ -1193,7 +2007,7 @@ export class GameServer {
       let spot = base;
       for (const [dx, dy] of offsets) {
         const candidate = { x: base.x + dx, y: base.y + dy };
-        if (!isWalkable(getMap(def.arenaMapId), candidate.x, candidate.y)) continue;
+        if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
         if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
         spot = candidate;
         break;
@@ -1221,11 +2035,15 @@ export class GameServer {
       this.broadcast(room, { type: 'player:joined', player: toPublicPlayer(memberProfile) }, memberProfile.id);
     }
     this.dungeonRuns.set(room.key, run);
+    if (party) this.pushParty(party);
+    for (const memberProfile of memberSessions.map((s) => s.profile)) {
+      if (memberProfile) this.notifyFriends(memberProfile.id);
+    }
     this.sendDungeonState(room, run);
     for (const memberSession of memberSessions) {
       this.sendNotice(
         memberSession,
-        `¡Comienza la defensa! Oleadas en ${Math.round(def.startDelayMs / 1000)} s · dificultad: ${scaling.label}.`,
+        `¡Comienza la defensa! 3 niveles, oleadas en ${Math.round(def.startDelayMs / 1000)} s · dificultad: ${scaling.label}${synergyBonus > 0 ? ` · sinergia de clases: +${Math.round(synergyBonus * 100)} % recompensas` : ''}.`,
         'warn',
       );
     }
@@ -1360,11 +2178,19 @@ export class GameServer {
         hp: 40,
         maxHp: 40,
         animabolas: 12,
+        potions: 5,
+        returnMaps: 2,
+        reviveItems: 1,
+        mana: MANA_UNLIMITED,
+        maxMana: MANA_UNLIMITED,
+        admin: this.isAdminName(name),
+        adminGodMode: false,
         money: 0,
         essences: 0,
         skillPoints: 1,
         skills: {},
         mapId: 'villa-raiz',
+        lastCity: 'villa-raiz',
         channel: message.channel,
         x: town.spawn.x,
         y: town.spawn.y,
@@ -1393,6 +2219,8 @@ export class GameServer {
       ...(starter ? { starter: cloneCreature(starter) } : {}),
     });
     if (legacyPinNotice) this.sendNotice(session, legacyPinNotice, 'good');
+    this.sendFriends(session);
+    this.notifyFriends(profile.id);
     this.log(`Entró ${profile.name} (${room.mapId}:${room.channel})${newCharacter ? ` · compañero ${starter?.name}` : ''}`);
   }
 
@@ -1402,12 +2230,14 @@ export class GameServer {
     channel: number,
   ): { ok: true; profile: PlayerProfile } | { ok: false; code: 'BAD_CHANNEL'; message: string } {
     const storedMap = MAPS[profile.mapId];
-    if (!storedMap) {
-      profile.mapId = 'villa-raiz';
+    if (!storedMap || storedMap.instanceOnly) {
+      const cityId = profile.lastCity && MAPS[profile.lastCity]?.kind === 'town' ? profile.lastCity : 'villa-raiz';
+      const city = MAPS[cityId];
+      profile.mapId = cityId;
       profile.channel = 1;
-      profile.x = MAPS['villa-raiz'].spawn.x;
-      profile.y = MAPS['villa-raiz'].spawn.y;
-      profile.dir = MAPS['villa-raiz'].spawn.dir;
+      profile.x = city.spawn.x;
+      profile.y = city.spawn.y;
+      profile.dir = city.spawn.dir;
     }
     const map = MAPS[profile.mapId];
     if (channel > map.channels) {
@@ -1424,9 +2254,18 @@ export class GameServer {
   }
 
   private normalizeLoadedProfile(profile: PlayerProfile): void {
-    profile.level = Math.max(1, Math.min(10, Math.floor(profile.level || 1)));
+    profile.admin = this.isAdminName(profile.name);
+    profile.adminGodMode = false;
+    profile.lastCity =
+      profile.lastCity && MAPS[profile.lastCity]?.kind === 'town' ? profile.lastCity : 'villa-raiz';
+    profile.level = Math.max(1, Math.min(MAX_PLAYER_LEVEL, Math.floor(profile.level || 1)));
     profile.xp = Math.max(0, Math.floor(profile.xp || 0));
     profile.animabolas = Math.max(0, Math.floor(profile.animabolas ?? 0));
+    profile.potions = Math.max(0, Math.min(MAX_POTIONS, Math.floor(profile.potions ?? 0)));
+    profile.returnMaps = Math.max(0, Math.min(MAX_RETURN_MAPS, Math.floor(profile.returnMaps ?? 0)));
+    profile.maxMana = Math.max(1, Math.floor(profile.maxMana ?? MANA_UNLIMITED));
+    profile.mana = Math.max(0, Math.min(profile.maxMana, Math.floor(profile.mana ?? profile.maxMana)));
+    profile.reviveItems = Math.max(0, Math.min(MAX_REVIVE_ITEMS, Math.floor(profile.reviveItems ?? 0)));
     profile.money = Math.max(0, Math.floor(profile.money || 0));
     profile.essences = Math.max(0, Math.floor(profile.essences || 0));
     profile.weaponLevel = Math.max(1, Math.min(MAX_WEAPON_LEVEL, Math.floor(profile.weaponLevel || 1)));
@@ -1456,6 +2295,7 @@ export class GameServer {
     const seen = new Set<string>();
     const all = [...profile.team, ...profile.box].filter((c) => {
       if (!c || seen.has(c.id) || !isSpecies(c.speciesId)) return false;
+      c.fallen = Boolean(c.fallen);
       seen.add(c.id);
       return true;
     });
@@ -1520,7 +2360,7 @@ export class GameServer {
       return;
     }
     const exit = exitAt(map, message.x, message.y);
-    if (exit && profile.level < exit.requiredLevel) {
+    if (exit && !profile.admin && profile.level < exit.requiredLevel) {
       reject();
       this.sendError(
         session,
@@ -1555,7 +2395,63 @@ export class GameServer {
     );
     if (exit) {
       this.relocatePlayer(session, exit.toMapId, profile.channel, exit.toX, exit.toY, exit.toDir);
+    } else {
+      this.collectDungeonRune(session, room, now);
     }
+  }
+
+  /** Recoge automáticamente una runa del sello si el jugador pisa su casilla. */
+  private collectDungeonRune(session: Session, room: Room, now: number): void {
+    if (!room.key.startsWith('dungeon:')) return;
+    const run = this.dungeonRuns.get(room.key);
+    const profile = session.profile;
+    if (!run || run.phase !== 'active' || !profile) return;
+    const rune = run.puzzle.find((piece) => !piece.collected && piece.x === profile.x && piece.y === profile.y);
+    if (!rune) return;
+    const alreadyCollected = run.puzzle.filter((piece) => piece.collected).length;
+    if (run.puzzleMode === 'acertijo' && rune.order !== alreadyCollected + 1) {
+      for (const piece of run.puzzle) piece.collected = false;
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} activó una runa fuera de orden. El acertijo se ha reiniciado: empieza por la runa 1.`,
+        tone: 'warn',
+      });
+      this.sendDungeonState(room, run);
+      return;
+    }
+    rune.collected = true;
+    const collected = run.puzzle.filter((piece) => piece.collected).length;
+    this.broadcast(room, {
+      type: 'notice',
+      message:
+        run.puzzleMode === 'acertijo'
+          ? `${profile.name} activó la runa ${rune.order} (${collected}/${run.puzzle.length}).`
+          : `${profile.name} recogió una runa del sello (${collected}/${run.puzzle.length}).`,
+      tone: 'info',
+    });
+    if (collected >= run.puzzle.length && !run.puzzleSolved) {
+      run.puzzleSolved = true;
+      run.discoveries += 1;
+      const isFinalFloor = run.floorIndex >= run.totalFloors;
+      this.broadcast(room, {
+        type: 'notice',
+        message: isFinalFloor
+          ? '¡Sello de runas completado! El jefe final ha despertado.'
+          : `¡Sello del Nivel ${run.floorIndex} completado! El guardián ha despertado.`,
+        tone: 'good',
+      });
+      const range = this.dungeonFloorRanges(run.def)[run.floorIndex - 1]!;
+      const floorWaveTotal = range.end - range.start;
+      if (
+        run.wavesSpawnedOnFloor >= floorWaveTotal &&
+        !run.bossSpawned &&
+        run.nextWaveAt === Infinity &&
+        room.wilds.size === 0
+      ) {
+        run.nextWaveAt = now + 1800;
+      }
+    }
+    this.sendDungeonState(room, run);
   }
 
   private relocatePlayer(
@@ -1571,6 +2467,7 @@ export class GameServer {
     if (oldRoom) this.removeSummonsOfOwner(oldRoom, profile.id, 'run-ended');
     this.leaveCurrentRoom(session);
     profile.mapId = mapId;
+    if (getMap(mapId).kind === 'town') profile.lastCity = mapId;
     profile.x = x;
     profile.y = y;
     profile.dir = dir;
@@ -1584,6 +2481,9 @@ export class GameServer {
       serverTime: Date.now(),
     });
     this.sendEffects(session);
+    const party = this.partyOf(profile.id);
+    if (party) this.pushParty(party);
+    this.notifyFriends(profile.id);
   }
 
   /* ---------------------------------- Combate de acción ---------------------------------- */
@@ -1600,9 +2500,12 @@ export class GameServer {
 
     const map = getMap(profile.mapId);
     const wildsArray = [...room.wilds.values()];
-    const targetIds = weaponTargetIds(profile.weapon, { x: profile.x, y: profile.y }, dir, map, wildsArray);
+    // El ataque principal básico golpea solo al primer animal; el múltiple es ahora la habilidad de nivel 30.
+    const targetIds = weaponTargetIds(profile.weapon, { x: profile.x, y: profile.y }, dir, map, wildsArray).slice(0, 1);
     const hits: AttackHit[] = [];
-    const damageMult = this.weaponDamageMultiplier(session, profile, now);
+    const damageMult =
+      this.weaponDamageMultiplier(session, profile, now) *
+      attackSkillDamageMultiplier(profile, 'ataque-primario');
 
     for (const id of targetIds) {
       const wild = room.wilds.get(id);
@@ -1693,7 +2596,9 @@ export class GameServer {
     if (success) {
       const notices: string[] = [];
       this.applyHuntRewards(session, wild, true, notices);
-      const freeSlot = [0, 1, 2].find((slot) => !profile.team.some((c) => c.teamSlot === slot));
+      const freeSlot = Array.from({ length: MAX_TEAM_SIZE }, (_, i) => i).find(
+        (slot) => !profile.team.some((c) => c.teamSlot === slot),
+      );
       const goesToTeam = profile.team.length < MAX_TEAM_SIZE && freeSlot !== undefined;
       const captured = createCreature(randomUUID(), wild.speciesId, wild.level, {
         teamSlot: goesToTeam ? freeSlot : null,
@@ -1715,8 +2620,8 @@ export class GameServer {
       this.sendNotice(
         session,
         goesToTeam
-          ? `¡${captured.name} capturado! Se une a tu equipo (${profile.team.length}/3); su habilidad ${species.skill.name} ya está activa.`
-          : `¡${captured.name} capturado! Tu equipo está completo; se guarda en la mochila (${profile.box.length}).`,
+          ? `¡${captured.name} capturado! Se une a tu equipo (${profile.team.length}/${MAX_TEAM_SIZE}); su habilidad ${species.skill.name} ya está activa.`
+          : `¡${captured.name} capturado! Tu equipo está completo (${MAX_TEAM_SIZE}/${MAX_TEAM_SIZE}); se guarda en la mochila (${profile.box.length}).`,
         'good',
       );
       return;
@@ -1751,6 +2656,18 @@ export class GameServer {
     const rewards = huntRewards(wild.level, captured);
     profile.money += rewards.coins;
     profile.essences += rewards.essences;
+    let droppedPotions = rewards.potions;
+    if (this.options.rng() < potionDropChance(wild.level, captured)) droppedPotions += 1;
+    if (droppedPotions > 0) {
+      const before = profile.potions;
+      profile.potions = Math.min(MAX_POTIONS, profile.potions + droppedPotions);
+      const gained = profile.potions - before;
+      if (gained > 0) {
+        notices.push(
+          `Botín: ${SPECIES[wild.speciesId].name} soltó ${gained} poción${gained === 1 ? '' : 'es'} (tienes ${profile.potions}).`,
+        );
+      }
+    }
     this.grantPlayerXp(session, rewards.playerXp, notices);
     const multiplier = this.partyMultiplierFor(profile);
     for (const creature of profile.team) {
@@ -1761,6 +2678,42 @@ export class GameServer {
     }
     progressCombatQuests(profile, profile.mapId, captured, notices);
     if (room) this.shareCombatQuestProgress(room, profile, profile.mapId, captured);
+    this.sharePartyHuntXp(profile, wild.level, captured);
+  }
+
+  /**
+   * Reparte la XP de una caza/captura entre el resto de miembros en línea de
+   * la party: cada héroe recibe la XP de personaje (con su bono de party) y sus
+   * criaturas activas reciben la XP de compañero correspondiente.
+   */
+  private sharePartyHuntXp(actorProfile: PlayerProfile, wildLevel: number, captured: boolean): void {
+    const party = this.partyOf(actorProfile.id);
+    if (!party) return;
+    const rewards = huntRewards(wildLevel, captured);
+    for (const memberId of party.memberIds) {
+      if (memberId === actorProfile.id) continue;
+      const memberSession = this.activeByPlayerId.get(memberId);
+      const memberProfile = memberSession?.profile;
+      if (!memberSession || !memberProfile || !memberSession.alive) continue;
+      const notices: string[] = [];
+      this.grantPlayerXp(memberSession, rewards.playerXp, notices);
+      const multiplier = this.partyMultiplierFor(memberProfile);
+      for (const creature of memberProfile.team) {
+        const xpResult = awardXp(creature, Math.round(rewards.companionXp * multiplier));
+        for (const level of xpResult.levelsGained) {
+          notices.push(`¡${creature.name} sube al nivel ${level}!`);
+        }
+      }
+      const partyXp = Math.round(rewards.playerXp * multiplier);
+      this.commitProfile(memberSession);
+      this.sendProfile(memberSession);
+      this.sendNotice(
+        memberSession,
+        `Tu party ${captured ? 'capturó' : 'cazó'} una criatura: +${partyXp} XP.`,
+        'good',
+      );
+      this.sendNotices(memberSession, notices, 'good');
+    }
   }
 
   /**
@@ -1772,11 +2725,23 @@ export class GameServer {
     const party = this.partyOf(profile.id);
     const partySize = party ? party.memberIds.filter((id) => this.activeByPlayerId.has(id)).length : 1;
     const multiplier = partyXpMultiplier(partySize);
-    const result = awardPlayerXp(profile, Math.round(amount * multiplier), passiveTotals(profile).maxHp);
+    let xpBonus = 0;
+    const now = Date.now();
+    for (const effect of session.effects) {
+      if (effect.kind === 'xp_bonus' && effect.expiresAt > now) xpBonus = Math.max(xpBonus, effect.value);
+    }
+    const result = awardPlayerXp(
+      profile,
+      Math.round(amount * multiplier * (1 + xpBonus)),
+      passiveTotals(profile).maxHp,
+    );
     for (const level of result.levelsGained) {
       notices.push(`¡Subiste al nivel ${level}! +1 punto de habilidad.`);
       notices.push(...unlockNotices(level));
     }
+    // Refresca la barra/modal de party para que todos vean el nivel y la vida nuevos.
+    if (party) this.pushParty(party);
+    if (result.levelsGained.length > 0) this.notifyFriends(profile.id);
   }
 
   /** Multiplicador de XP del personaje según su party (1 solo = ×1). */
@@ -1810,7 +2775,11 @@ export class GameServer {
   private handleTeamEquip(session: Session, creatureId: string): void {
     const profile = session.profile!;
     if (profile.team.length >= MAX_TEAM_SIZE) {
-      this.sendError(session, 'TEAM_FULL', 'Tu equipo ya tiene 3 criaturas. Guarda una en la mochila antes de equipar otra.');
+      this.sendError(
+        session,
+        'TEAM_FULL',
+        `Tu equipo ya tiene ${MAX_TEAM_SIZE} criaturas. Guarda una en la mochila antes de equipar otra.`,
+      );
       return;
     }
     const creature = profile.box.find((c) => c.id === creatureId);
@@ -1818,7 +2787,9 @@ export class GameServer {
       this.sendError(session, 'NOT_IN_BOX', 'Esa criatura no está en tu mochila.');
       return;
     }
-    const freeSlot = [0, 1, 2].find((slot) => !profile.team.some((c) => c.teamSlot === slot));
+    const freeSlot = Array.from({ length: MAX_TEAM_SIZE }, (_, i) => i).find(
+      (slot) => !profile.team.some((c) => c.teamSlot === slot),
+    );
     if (freeSlot === undefined) {
       this.sendError(session, 'TEAM_FULL', 'No hay ranuras libres en el equipo.');
       return;
@@ -1832,7 +2803,7 @@ export class GameServer {
     this.sendProfile(session);
     this.sendNotice(
       session,
-      `${creature.name} se une al equipo (${profile.team.length}/3). Su habilidad ${SPECIES[creature.speciesId].skill.name} ya está activa.`,
+      `${creature.name} se une al equipo (${profile.team.length}/${MAX_TEAM_SIZE}).${creature.fallen ? ' Está caída: revívela para que pueda actuar o ser invocada.' : ` Su habilidad ${SPECIES[creature.speciesId].skill.name} ya está activa.`}`,
       'good',
     );
   }
@@ -1860,17 +2831,100 @@ export class GameServer {
     const profile = session.profile!;
     const npc = this.nearNpc(session, 'healer');
     if (!npc) {
-      this.sendError(session, 'TOO_FAR', 'Acércate a un curandero para recuperar tu vida.');
+      this.sendError(session, 'TOO_FAR', 'Acércate a un curandero de una ciudad para recuperar tu vida o revivir a tus animales.');
       return;
     }
+    const fallen = [...profile.team, ...profile.box].filter((c) => c.fallen);
+    const needsHeal = profile.hp < profile.maxHp;
+    if (!needsHeal && fallen.length === 0) {
+      this.sendNotice(session, 'Tu personaje y tus animales ya están en plena forma.', 'info');
+      return;
+    }
+    if (needsHeal) profile.hp = profile.maxHp;
+    for (const creature of fallen) creature.fallen = false;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.pushPartyForPlayer(profile.id);
+    const parts: string[] = [];
+    if (needsHeal) parts.push(`${npc.name} ha curado a tu personaje`);
+    if (fallen.length > 0) parts.push(`ha revivido a ${fallen.length} criatura${fallen.length === 1 ? '' : 's'}`);
+    this.sendNotice(session, `${parts.join(' y ')}.`, 'good');
+  }
+
+  /** Usa un objeto de revivir para devolver a un animal caído. */
+  private handleReviveCreature(session: Session, creatureId: string): void {
+    const profile = session.profile!;
+    const creature = [...profile.team, ...profile.box].find((c) => c.id === creatureId);
+    if (!creature) {
+      this.sendError(session, 'NOT_FOUND', 'Esa criatura no está en tu equipo ni en tu mochila.');
+      return;
+    }
+    if (!creature.fallen) {
+      this.sendError(session, 'NOT_FALLEN', `${creature.name} no está caída.`);
+      return;
+    }
+    if (profile.reviveItems < 1) {
+      this.sendError(
+        session,
+        'NO_REVIVE_ITEMS',
+        'No tienes objetos de revivir. Cómpralos en el Bazar o acude a un curandero de ciudad para revivir a todos gratis.',
+      );
+      return;
+    }
+    profile.reviveItems -= 1;
+    creature.fallen = false;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(session, `${creature.name} ha vuelto a la vida.`, 'good');
+  }
+
+  /** Usa una poción del inventario: cura un porcentaje de la vida máxima. */
+  private handleUsePotion(session: Session): void {
+    const profile = session.profile!;
     if (profile.hp >= profile.maxHp) {
       this.sendNotice(session, 'Tu personaje ya está en plena forma.', 'info');
       return;
     }
-    profile.hp = profile.maxHp;
+    if (profile.potions < 1) {
+      this.sendError(session, 'NO_POTIONS', 'No te quedan pociones. Caza animales para conseguir botín o cómpralas en el Bazar.');
+      return;
+    }
+    profile.potions -= 1;
+    const healed = Math.min(profile.maxHp - profile.hp, potionHealAmount(profile.maxHp));
+    profile.hp += healed;
     this.commitProfile(session);
     this.sendProfile(session);
-    this.sendNotice(session, `${npc.name} ha curado a tu personaje.`, 'good');
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(session, `Bebes una poción y recuperas ${healed} HP (${profile.hp}/${profile.maxHp}).`, 'good');
+  }
+
+  /** Usa un mapa de regreso para teletransportarse a Villa Raíz. */
+  private handleUseReturnMap(session: Session): void {
+    const profile = session.profile!;
+    const map = getMap(profile.mapId);
+    if (this.runOf(profile.id) || map.kind === 'dungeon') {
+      this.sendError(session, 'IN_DUNGEON', 'No puedes usar un mapa de regreso dentro de una mazmorra.');
+      return;
+    }
+    if (profile.mapId === 'villa-raiz') {
+      this.sendNotice(session, 'Ya estás en Villa Raíz.', 'info');
+      return;
+    }
+    if (profile.returnMaps < 1) {
+      this.sendError(session, 'NO_RETURN_MAPS', 'No tienes mapas de regreso. Cómpralos en el Bazar de Villa Raíz.');
+      return;
+    }
+    profile.returnMaps -= 1;
+    const town = MAPS['villa-raiz'];
+    this.relocatePlayer(
+      session,
+      'villa-raiz',
+      Math.min(profile.channel <= town.channels ? profile.channel : 1, town.channels),
+      town.spawn.x,
+      town.spawn.y,
+      town.spawn.dir,
+    );
+    this.sendNotice(session, 'Usaste un mapa de regreso: has vuelto a Villa Raíz.', 'good');
   }
 
   private handleQuestAccept(session: Session, questId: string): void {
@@ -1908,6 +2962,8 @@ export class GameServer {
       'good',
     );
     this.sendNotices(session, result.notices, 'good');
+    const party = this.partyOf(profile.id);
+    if (party) this.pushParty(party);
   }
 
   private handleCollect(session: Session, nodeId: string): void {
@@ -1983,6 +3039,96 @@ export class GameServer {
     );
   }
 
+  private handleBuyPotions(session: Session, quantity: number): void {
+    const profile = session.profile!;
+    if (!this.nearNpc(session, 'shop')) {
+      this.sendError(session, 'TOO_FAR', 'Acércate al Tendero Tilo en la plaza de Villa Raíz.');
+      return;
+    }
+    const pack = POTION_PACKS.find((p) => p.quantity === quantity);
+    if (!pack) {
+      this.sendError(session, 'BAD_QUANTITY', 'Sólo se venden pociones sueltas o en paquetes de 5.');
+      return;
+    }
+    if (profile.potions + pack.quantity > MAX_POTIONS) {
+      this.sendError(session, 'POTIONS_FULL', `No puedes llevar más de ${MAX_POTIONS} pociones.`);
+      return;
+    }
+    if (profile.money < pack.cost) {
+      this.sendError(session, 'NO_MONEY', `Necesitas ${pack.cost} monedas y tienes ${profile.money}.`);
+      return;
+    }
+    profile.money -= pack.cost;
+    profile.potions += pack.quantity;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(
+      session,
+      `Compraste ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} por ${pack.cost} monedas.`,
+      'good',
+    );
+  }
+
+  private handleBuyMaps(session: Session, quantity: number): void {
+    const profile = session.profile!;
+    if (!this.nearNpc(session, 'shop')) {
+      this.sendError(session, 'TOO_FAR', 'Acércate al Tendero Tilo en la plaza de Villa Raíz.');
+      return;
+    }
+    const pack = RETURN_MAP_PACKS.find((p) => p.quantity === quantity);
+    if (!pack) {
+      this.sendError(session, 'BAD_QUANTITY', 'Sólo se venden mapas de regreso sueltos o en paquetes de 5.');
+      return;
+    }
+    if (profile.returnMaps + pack.quantity > MAX_RETURN_MAPS) {
+      this.sendError(session, 'MAPS_FULL', `No puedes llevar más de ${MAX_RETURN_MAPS} mapas de regreso.`);
+      return;
+    }
+    if (profile.money < pack.cost) {
+      this.sendError(session, 'NO_MONEY', `Necesitas ${pack.cost} monedas y tienes ${profile.money}.`);
+      return;
+    }
+    profile.money -= pack.cost;
+    profile.returnMaps += pack.quantity;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(
+      session,
+      `Compraste ${pack.quantity} mapa${pack.quantity === 1 ? '' : 's'} de regreso por ${pack.cost} monedas.`,
+      'good',
+    );
+  }
+
+  private handleBuyRevives(session: Session, quantity: number): void {
+    const profile = session.profile!;
+    if (!this.nearNpc(session, 'shop')) {
+      this.sendError(session, 'TOO_FAR', 'Acércate a un tendero para comprar objetos de revivir.');
+      return;
+    }
+    const pack = REVIVE_ITEM_PACKS.find((p) => p.quantity === quantity);
+    if (!pack) {
+      this.sendError(session, 'BAD_QUANTITY', 'Sólo se venden objetos de revivir sueltos o en paquetes de 5.');
+      return;
+    }
+    if (profile.reviveItems + pack.quantity > MAX_REVIVE_ITEMS) {
+      this.sendError(session, 'REVIVES_FULL', `No puedes llevar más de ${MAX_REVIVE_ITEMS} objetos de revivir.`);
+      return;
+    }
+    if (profile.money < pack.cost) {
+      this.sendError(session, 'NO_MONEY', `Necesitas ${pack.cost} monedas y tienes ${profile.money}.`);
+      return;
+    }
+    profile.money -= pack.cost;
+    profile.reviveItems += pack.quantity;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(
+      session,
+      `Compraste ${pack.quantity} objeto${pack.quantity === 1 ? '' : 's'} de revivir por ${pack.cost} monedas.`,
+      'good',
+    );
+  }
+
   private handleWeaponUpgrade(session: Session): void {
     const profile = session.profile!;
     const npc = this.nearNpc(session, 'forge');
@@ -1999,7 +3145,7 @@ export class GameServer {
       return;
     }
     if (profile.weaponLevel >= MAX_WEAPON_LEVEL) {
-      this.sendError(session, 'MAX_WEAPON_LEVEL', 'Tu arma ya está en el nivel máximo (5).');
+      this.sendError(session, 'MAX_WEAPON_LEVEL', `Tu arma ya está en el nivel máximo (${MAX_WEAPON_LEVEL}).`);
       return;
     }
     const weapon = WEAPONS[profile.weapon];
@@ -2064,6 +3210,30 @@ export class GameServer {
     const room = this.currentRoom(session);
     if (!room) return;
     const now = Date.now();
+    const requestedSkill = getSkill(skillId);
+    if (requestedSkill?.effects.some((e) => e.kind === 'summon')) {
+      const ownSummons = [...room.summons.values()].filter((s) => s.ownerId === profile.id);
+      if (ownSummons.length > 0) {
+        for (const summon of ownSummons) {
+          room.summons.delete(summon.id);
+          this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'recalled' });
+        }
+        this.sendNotice(
+          session,
+          `Guardas a ${ownSummons.length} criatura${ownSummons.length === 1 ? '' : 's'} invocada${ownSummons.length === 1 ? '' : 's'}.`,
+          'info',
+        );
+        return;
+      }
+      if (!profile.team.some((c) => !c.fallen)) {
+        this.sendError(
+          session,
+          'NO_CREATURES',
+          'No tienes criaturas vivas en tu equipo. Revive a tus animales con un objeto o en un curandero de ciudad.',
+        );
+        return;
+      }
+    }
     const check = canCastSkill(profile, skillId);
     if (!check.ok) {
       this.sendError(session, check.code, check.message);
@@ -2077,6 +3247,17 @@ export class GameServer {
     if (skill.effects.some((e) => e.kind === 'revive') && !this.findDownedAlly(room, profile)) {
       this.sendError(session, 'NO_TARGET', 'No hay nadie caído que resucitar.');
       return;
+    }
+
+    let spentMana = false;
+    const manaCost = skillManaCost(skill, rank);
+    if (manaCost > 0 && profile.maxMana < MANA_UNLIMITED) {
+      if (profile.mana < manaCost) {
+        this.sendError(session, 'NO_MANA', `No tienes magia suficiente (necesitas ${manaCost}).`);
+        return;
+      }
+      profile.mana -= manaCost;
+      spentMana = true;
     }
     const readyAt = session.cooldowns.get(skillId) ?? 0;
     if (now < readyAt) {
@@ -2114,7 +3295,9 @@ export class GameServer {
         case 'damage_buff':
         case 'shield':
         case 'heal_over_time':
-        case 'damage_reduction': {
+        case 'mana_regen':
+        case 'damage_reduction':
+        case 'xp_bonus': {
           const duration = effect.durationMs ?? 0;
           const effectState = {
             skillId,
@@ -2123,7 +3306,9 @@ export class GameServer {
             expiresAt: now + duration,
             sourceId: profile.id,
             sourceName: profile.name,
-            ...(effect.kind === 'heal_over_time' ? { nextTickAt: now + 1000 } : {}),
+            ...(effect.kind === 'heal_over_time' || effect.kind === 'mana_regen'
+              ? { nextTickAt: now + 1000 }
+              : {}),
           };
           if (skill.target === 'party') {
             const party = this.partyOf(profile.id);
@@ -2164,7 +3349,8 @@ export class GameServer {
           break;
         }
         case 'summon': {
-          this.spawnSummon(session, room, value, now);
+          this.spawnSummon(session, room, value, effect.durationMs ?? 18_000, now);
+          effectsChanged = true;
           payload.kind = 'summon';
           payload.durationMs = effect.durationMs;
           break;
@@ -2255,6 +3441,10 @@ export class GameServer {
       this.sendEffects(session, now);
       this.pushPartyForPlayer(profile.id);
     }
+    if (spentMana) {
+      this.commitProfile(session);
+      this.sendProfile(session);
+    }
   }
 
   private findDownedAlly(room: Room, casterProfile: PlayerProfile): Session | null {
@@ -2274,6 +3464,27 @@ export class GameServer {
     let changed = false;
     const remaining: ActiveEffectState[] = [];
     for (const effect of session.effects) {
+      if (effect.kind === 'mana_regen') {
+        let nextTick = effect.nextTickAt ?? now + 1000;
+        while (nextTick <= effect.expiresAt && now >= nextTick) {
+          nextTick += 1000;
+          if (profile.maxMana < MANA_UNLIMITED) {
+            const gained = Math.min(profile.maxMana - profile.mana, Math.max(1, Math.round(effect.value)));
+            if (gained > 0) {
+              profile.mana += gained;
+              this.commitProfile(session);
+              this.sendProfile(session);
+            }
+          }
+        }
+        effect.nextTickAt = nextTick;
+        if (now >= effect.expiresAt && nextTick > effect.expiresAt) {
+          changed = true;
+          continue;
+        }
+        remaining.push(effect);
+        continue;
+      }
       if (effect.kind === 'heal_over_time') {
         const received = 1 + passiveTotals(profile).healingReceived;
         const perTick = Math.max(1, Math.round(effect.value * received));
@@ -2299,6 +3510,7 @@ export class GameServer {
             });
             this.commitProfile(session);
             this.sendProfile(session);
+            this.pushPartyForPlayer(profile.id);
           }
         }
         effect.nextTickAt = nextTick;
@@ -2339,6 +3551,8 @@ export class GameServer {
         this.tickWild(room, wild, now);
       }
 
+      this.tickSummons(room, now);
+
       for (const session of [...room.sessions.values()]) {
         if (!session.alive || !session.profile) continue;
         this.tickPlayerEffects(session, room, now);
@@ -2367,31 +3581,54 @@ export class GameServer {
       this.tickDungeonWild(room, wild, now);
       return;
     }
+    const map = getMap(room.mapId);
+    if (wild.aggro && map.friendlyWilds) {
+      // En los mapas amistosos los salvajes nunca atacan ni persiguen.
+      wild.aggro = false;
+      wild.targetId = null;
+      wild.nextAttackAt = 0;
+      this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+    }
     if (!wild.aggro) {
       if (now >= wild.expiresAt) {
         room.wilds.delete(wild.id);
         this.broadcast(room, { type: 'wild:removed', spawnId: wild.id, reason: 'expired' });
         return;
       }
-      // Se enfada si el personaje se acerca demasiado.
-      let nearest: Session | null = null;
-      let best = WILD_AGGRO_RADIUS + 1;
-      for (const session of room.sessions.values()) {
-        const p = session.profile;
-        if (!p) continue;
-        const dist = manhattan(p, wild);
-        if (dist >= 1 && dist <= WILD_AGGRO_RADIUS && dist < best) {
-          best = dist;
-          nearest = session;
+      // Se enfada si el personaje entra en su radio de ataque (cuerpo a cuerpo o a distancia).
+      if (!map.friendlyWilds) {
+        const aggroRadius = Math.max(WILD_AGGRO_RADIUS, wildRangedAttackRange(wild.level));
+        let nearest: Session | null = null;
+        let best = aggroRadius + 1;
+        for (const session of room.sessions.values()) {
+          const p = session.profile;
+          if (!p) continue;
+          const dist = manhattan(p, wild);
+          if (dist >= 1 && dist <= aggroRadius && dist < best) {
+            best = dist;
+            nearest = session;
+          }
+        }
+        if (nearest && nearest.profile) {
+          wild.aggro = true;
+          wild.targetId = nearest.profile.id;
+          wild.expiresAt = now + room.wildTtlMs;
+          wild.nextMoveAt = now + WILD_AGGRO_MOVE_DELAY_MS;
+          wild.nextAttackAt = now + WILD_AGGRO_ATTACK_WINDUP_MS;
+          this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+          return;
         }
       }
-      if (nearest && nearest.profile) {
-        wild.aggro = true;
-        wild.targetId = nearest.profile.id;
-        wild.expiresAt = now + room.wildTtlMs;
-        wild.nextMoveAt = now + WILD_AGGRO_MOVE_DELAY_MS;
-        wild.nextAttackAt = now + WILD_AGGRO_ATTACK_WINDUP_MS;
-        this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+      // Deambula libremente por todo el mapa aunque nadie lo ataque.
+      if (now >= wild.nextMoveAt) {
+        wild.nextMoveAt = now + 850 + Math.floor(this.options.rng() * 1100);
+        const step = this.chooseWanderStep(room, map, wild);
+        if (step) {
+          wild.x = step.x;
+          wild.y = step.y;
+          wild.dir = step.dir;
+          this.broadcast(room, { type: 'wild:moved', spawnId: wild.id, x: wild.x, y: wild.y, dir: wild.dir });
+        }
       }
       return;
     }
@@ -2414,6 +3651,14 @@ export class GameServer {
       }
       return;
     }
+    const rangedRange = wildRangedAttackRange(wild.level);
+    if (rangedRange > 1 && dist <= rangedRange) {
+      if (now >= wild.nextAttackAt) {
+        wild.nextAttackAt = now + WILD_RANGED_COOLDOWN_MS;
+        this.wildRangedAttackPlayer(target, room, wild, now);
+      }
+      return;
+    }
     if (now < wild.nextMoveAt) return;
     wild.nextMoveAt = now + WILD_MOVE_COOLDOWN_MS;
     const step = this.chooseWildStep(room, getMap(room.mapId), wild, p);
@@ -2428,10 +3673,39 @@ export class GameServer {
   private calmWild(room: Room, wild: WildEntity, now: number): void {
     wild.aggro = false;
     wild.targetId = null;
-    wild.nextMoveAt = 0;
+    wild.nextMoveAt = now + 600;
     wild.nextAttackAt = 0;
     wild.expiresAt = now + room.wildTtlMs;
     this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+  }
+
+  /** Paso aleatorio de un salvaje que deambula libremente sin estar enfadado. */
+  private chooseWanderStep(
+    room: Room,
+    map: GameMapDef,
+    wild: WildEntity,
+  ): { x: number; y: number; dir: Direction } | null {
+    const blocked = new Set<string>();
+    for (const other of room.wilds.values()) {
+      if (other.id !== wild.id) blocked.add(`${other.x},${other.y}`);
+    }
+    for (const session of room.sessions.values()) {
+      const other = session.profile;
+      if (other) blocked.add(`${other.x},${other.y}`);
+    }
+    const dirs: Direction[] = ['up', 'down', 'left', 'right'];
+    const start = Math.floor(this.options.rng() * dirs.length) % dirs.length;
+    for (let i = 0; i < dirs.length; i++) {
+      const dir = dirs[(start + i) % dirs.length];
+      const delta = deltaFor(dir);
+      const nx = wild.x + delta.x;
+      const ny = wild.y + delta.y;
+      if (blocked.has(`${nx},${ny}`)) continue;
+      if (!isWalkable(map, nx, ny)) continue;
+      if (exitAt(map, nx, ny)) continue;
+      return { x: nx, y: ny, dir };
+    }
+    return null;
   }
 
   private chooseWildStep(room: Room, map: GameMapDef, wild: WildEntity, target: TilePos): { x: number; y: number; dir: Direction } | null {
@@ -2463,6 +3737,68 @@ export class GameServer {
     this.damagePlayerSession(session, room, damage, now);
   }
 
+  /** Ataque a distancia de salvajes de nivel alto: hechizo, orbe o proyectil de fuego. */
+  private wildRangedAttackPlayer(session: Session, room: Room, wild: WildEntity, now: number): void {
+    const profile = session.profile!;
+    const guardian = this.pickProjectileGuardian(room, profile, wild);
+    this.broadcast(room, {
+      type: 'wild:attacked',
+      spawnId: wild.id,
+      targetId: guardian?.id ?? profile.id,
+      ranged: true,
+      projectile: wildProjectileKind(wild.speciesId),
+      flightMs: wildProjectileFlightMs(wild.level),
+    });
+    const difficulty = difficultyForMap(room.mapId);
+    const targetLevel = guardian?.level ?? profile.level;
+    const damage = wildAttackDamage(
+      wild.speciesId,
+      wild.level,
+      targetLevel,
+      this.options.rng,
+      difficulty.wildDamageMultiplier,
+    );
+    if (!guardian) {
+      this.damagePlayerSession(session, room, damage, now);
+      return;
+    }
+    guardian.hp = Math.max(0, guardian.hp - damage);
+    if (guardian.hp > 0) return;
+    room.summons.delete(guardian.id);
+    this.broadcast(room, { type: 'summon:removed', summonId: guardian.id, reason: 'defeated' });
+    const creature = [...profile.team, ...profile.box].find((c) => c.id === guardian.creatureId);
+    if (creature) creature.fallen = true;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(
+      session,
+      `${guardian.name} cayó defendiéndote del proyectil. No podrá invocarse hasta que la revivas.`,
+      'warn',
+    );
+  }
+
+  private pickProjectileGuardian(room: Room, owner: PlayerProfile, wild: WildEntity): SummonEntity | null {
+    let best: SummonEntity | null = null;
+    let bestScore = Infinity;
+    for (const summon of room.summons.values()) {
+      if (summon.ownerId !== owner.id || summon.hp <= 0) continue;
+      const toOwner = manhattan(summon, owner);
+      const toWild = manhattan(summon, wild);
+      let score: number | null = null;
+      if (toOwner <= 2) score = toOwner;
+      else if (toWild <= 1) score = 2 + toWild * 0.1;
+      else {
+        const lineDist = distanceToSegment(summon, wild, owner);
+        if (lineDist <= 1.25) score = 3 + lineDist;
+      }
+      if (score !== null && score < bestScore) {
+        bestScore = score;
+        best = summon;
+      }
+    }
+    return best;
+  }
+
   /**
    * Aplica daño a un héroe: reducción por `damage_reduction`, escudo, broadcast
    * de `player:hurt` y, si llega a 0 HP, estado caído en mazmorra o derrota
@@ -2470,6 +3806,7 @@ export class GameServer {
    */
   private damagePlayerSession(session: Session, room: Room, rawDamage: number, now: number): void {
     const profile = session.profile!;
+    if (profile.admin && profile.adminGodMode) return;
     let damage = Math.max(0, rawDamage);
     let absorbed = 0;
     let reduction = 0;
@@ -2561,11 +3898,47 @@ export class GameServer {
   private tickDungeonWild(room: Room, wild: WildEntity, now: number): void {
     const run = this.dungeonRuns.get(wild.dungeonRunId ? `dungeon:${wild.dungeonRunId}` : '');
     if (!run || run.phase !== 'active') return;
+    const bossDef = wild.bossDef ?? this.currentFloorBoss(run);
+    const isBoss = Boolean(wild.isBoss);
 
-    // Pulso de área del jefe.
-    if (wild.isBoss && now >= (wild.nextPulseAt ?? now + 10_000)) {
-      wild.nextPulseAt = now + 9000;
-      const pulse = Math.max(5, Math.round((8 + wild.level * 1.5) * (wild.damageMultiplier ?? 1)));
+    // Fase de furia del jefe final: al bajar del umbral llama refuerzos y acelera sus ataques.
+    if (isBoss && !run.enragedBossIds.has(wild.id)) {
+      const threshold = bossDef.enrageAt;
+      if (threshold !== undefined && wild.hp > 0 && wild.hp / wild.maxHp <= threshold) {
+        run.enragedBossIds.add(wild.id);
+        this.broadcast(room, {
+          type: 'notice',
+          message: `¡${bossDef.name} se enfurece y llama refuerzos!`,
+          tone: 'warn',
+        });
+        if (bossDef.enrageAdds) {
+          let index = 0;
+          for (const enemy of bossDef.enrageAdds) {
+            const count = scaledEnemyCount(enemy.count, run.scaling.enemyCountMultiplier);
+            for (let i = 0; i < count; i++) {
+              const point = run.def.spawnPoints[index % run.def.spawnPoints.length];
+              index += 1;
+              this.spawnDungeonWild(run, room, enemy.speciesId, run.scaling.enemyLevel, point, now);
+            }
+          }
+        }
+      }
+    }
+    const enraged = isBoss && run.enragedBossIds.has(wild.id);
+
+    // Pulso de área del jefe (más fuerte y frecuente cuando está enfurecido).
+    if (isBoss && now >= (wild.nextPulseAt ?? now + (bossDef.pulseIntervalMs ?? 9000))) {
+      const baseInterval = bossDef.pulseIntervalMs ?? 9000;
+      wild.nextPulseAt = now + Math.max(2500, Math.round(baseInterval * (enraged ? 0.6 : 1)));
+      const pulse = Math.max(
+        5,
+        Math.round(
+          (6 + wild.level * 1.1) *
+            (wild.damageMultiplier ?? 1) *
+            (bossDef.pulseMultiplier ?? 1) *
+            (enraged ? 1.2 : 1),
+        ),
+      );
       for (const session of [...room.sessions.values()]) {
         const profile = session.profile;
         if (!profile || profile.downed) continue;
@@ -2573,6 +3946,31 @@ export class GameServer {
         this.damagePlayerSession(session, room, pulse, now);
       }
       if (run.phase !== 'active') return;
+    }
+
+    // Algunos jefes invocan refuerzos periódicamente (ataque distinto al pulso).
+    if (
+      isBoss &&
+      bossDef.summonIntervalMs &&
+      bossDef.summonAdds &&
+      bossDef.summonAdds.length > 0 &&
+      now >= (wild.nextSummonAt ?? now + bossDef.summonIntervalMs)
+    ) {
+      wild.nextSummonAt = now + bossDef.summonIntervalMs;
+      let addIndex = room.wilds.size;
+      for (const enemy of bossDef.summonAdds) {
+        const count = scaledEnemyCount(enemy.count, run.scaling.enemyCountMultiplier);
+        for (let i = 0; i < count; i++) {
+          const point = run.def.spawnPoints[addIndex % run.def.spawnPoints.length];
+          addIndex += 1;
+          this.spawnDungeonWild(run, room, enemy.speciesId, run.scaling.enemyLevel, point, now);
+        }
+      }
+      this.broadcast(room, {
+        type: 'notice',
+        message: `¡${bossDef.name} invoca refuerzos!`,
+        tone: 'warn',
+      });
     }
 
     let target = this.pickDungeonTarget(room, wild);
@@ -2595,8 +3993,16 @@ export class GameServer {
       const dist = manhattan(profile, wild);
       if (dist === 1) {
         if (now >= wild.nextAttackAt) {
-          wild.nextAttackAt = now + WILD_ATTACK_COOLDOWN_MS;
+          wild.nextAttackAt = now + (enraged ? 900 : WILD_ATTACK_COOLDOWN_MS);
           this.wildAttackPlayer(target, room, wild, now);
+        }
+        return;
+      }
+      const rangedRange = wildRangedAttackRange(wild.level);
+      if (rangedRange > 1 && dist <= rangedRange) {
+        if (now >= wild.nextAttackAt) {
+          wild.nextAttackAt = now + (enraged ? 1100 : WILD_RANGED_COOLDOWN_MS);
+          this.wildRangedAttackPlayer(target, room, wild, now);
         }
         return;
       }
@@ -2616,12 +4022,22 @@ export class GameServer {
     const altarPos = { x: run.def.altar.x, y: run.def.altar.y };
     if (manhattan(altarPos, wild) === 1) {
       if (now >= wild.nextAttackAt) {
-        wild.nextAttackAt = now + WILD_ATTACK_COOLDOWN_MS;
-        const damage = Math.max(3, Math.round((4 + wild.level * 1.15) * (wild.damageMultiplier ?? 1)));
+        wild.nextAttackAt = now + (enraged ? 800 : WILD_ATTACK_COOLDOWN_MS);
+        const damage = Math.max(
+          3,
+          Math.round((4 + wild.level * 1.15) * (wild.damageMultiplier ?? 1) * (enraged ? 1.35 : 1)),
+        );
+        const altarBefore = run.altarHp;
         run.altarHp = Math.max(0, run.altarHp - damage);
         this.broadcast(room, { type: 'wild:attacked', spawnId: wild.id, targetId: 'altar' });
+        if (altarBefore > 0 && run.altarHp <= 0) {
+          this.broadcast(room, {
+            type: 'notice',
+            message: '¡El altar se ha roto! La incursión continúa hasta que caiga todo el grupo.',
+            tone: 'warn',
+          });
+        }
         this.sendDungeonState(room, run);
-        if (run.altarHp <= 0) this.endDungeonRun(run, 'defeat');
       }
       return;
     }
@@ -2638,57 +4054,14 @@ export class GameServer {
 
   private tickDungeon(run: DungeonRun, room: Room, now: number): void {
     if (run.phase !== 'active') return;
-    // Invocaciones.
-    for (const summon of [...room.summons.values()]) {
-      if (now >= summon.expiresAt) {
-        room.summons.delete(summon.id);
-        this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'expired' });
-        continue;
-      }
-      const ownerSession = room.sessions.get(summon.ownerId);
-      if (!ownerSession?.profile) {
-        room.summons.delete(summon.id);
-        this.broadcast(room, { type: 'summon:removed', summonId: summon.id, reason: 'run-ended' });
-        continue;
-      }
-      if (now < summon.nextAttackAt) continue;
-      summon.nextAttackAt = now + 1400;
-      let target: WildEntity | null = null;
-      let best = Infinity;
-      for (const wild of room.wilds.values()) {
-        const dist = manhattan(wild, summon);
-        if (dist >= 1 && dist <= 4 && dist < best) {
-          best = dist;
-          target = wild;
-        }
-      }
-      if (!target) continue;
-      const damage = Math.max(1, Math.round(summon.damage * (0.9 + 0.2 * this.options.rng())));
-      target.hp = Math.max(0, target.hp - damage);
-      target.aggro = true;
-      this.addThreat(target, summon.ownerId, damage * 0.8);
-      const hit: AttackHit = { spawnId: target.id, damage, hp: target.hp, defeated: target.hp <= 0 };
-      this.broadcast(room, { type: 'summon:attacked', summonId: summon.id, ownerId: summon.ownerId, hits: [hit] });
-      if (target.hp <= 0) {
-        this.onDungeonWildDefeated(room, target);
-        const notices: string[] = [];
-        this.applyHuntRewards(ownerSession, target, false, notices);
-        room.wilds.delete(target.id);
-        this.broadcast(room, { type: 'wild:removed', spawnId: target.id, reason: 'fainted' });
-        this.commitProfile(ownerSession);
-        this.sendProfile(ownerSession);
-        this.sendNotices(ownerSession, notices, 'good');
-      } else {
-        this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(target) });
-      }
-    }
 
     // Límite de tiempo.
     if (now - run.startedAt > run.def.timeLimitMs) {
-      this.endDungeonRun(run, 'defeat');
-      return;
-    }
-    if (run.altarHp <= 0) {
+      this.broadcast(room, {
+        type: 'notice',
+        message: 'Se agotó el tiempo de la incursión.',
+        tone: 'warn',
+      });
       this.endDungeonRun(run, 'defeat');
       return;
     }
@@ -2698,44 +4071,185 @@ export class GameServer {
       return;
     }
 
-    // Oleadas.
+    if (run.portalOpen) {
+      this.tickDungeonPortal(run, room, alive);
+      return;
+    }
+
+    const ranges = this.dungeonFloorRanges(run.def);
+    const range = ranges[run.floorIndex - 1] ?? ranges[ranges.length - 1]!;
+    const floorWaveTotal = range.end - range.start;
+    const meta = this.dungeonPuzzleMeta(run.puzzleMode);
+
+    // Oleadas del nivel actual.
     if (run.nextWaveAt !== Infinity && now >= run.nextWaveAt) {
-      if (run.waveIndex < run.def.waves.length) {
-        run.waveIndex += 1;
-        this.spawnDungeonWave(run, room, now);
+      if (run.wavesSpawnedOnFloor < floorWaveTotal) {
+        const waveIndex = range.start + run.wavesSpawnedOnFloor;
+        run.wavesSpawnedOnFloor += 1;
+        run.waveIndex = waveIndex + 1;
+        this.spawnDungeonWave(run, room, now, waveIndex);
         run.nextWaveAt = Infinity;
         this.sendDungeonState(room, run);
         this.broadcast(room, {
           type: 'notice',
-          message: `¡Oleada ${run.waveIndex} de ${run.def.waves.length}!`,
+          message: `¡Nivel ${run.floorIndex}/${run.totalFloors} · Oleada ${run.wavesSpawnedOnFloor}/${floorWaveTotal}!`,
           tone: 'warn',
         });
+        if (run.wavesSpawnedOnFloor >= floorWaveTotal && !run.puzzleSolved) {
+          this.broadcast(room, {
+            type: 'notice',
+            message: `${meta.title}: ${meta.hint}`,
+            tone: 'info',
+          });
+        }
       } else if (!run.bossSpawned) {
-        run.bossSpawned = true;
-        this.spawnDungeonBoss(run, room, now);
-        run.nextWaveAt = Infinity;
-        this.sendDungeonState(room, run);
-        this.broadcast(room, {
-          type: 'notice',
-          message: `¡${run.def.boss.name} ha llegado!`,
-          tone: 'warn',
-        });
+        const bosses = this.currentFloorBosses(run);
+        const bossNames = bosses.map((boss) => boss.name).join(' y ');
+        if (!run.puzzleSolved) {
+          run.nextWaveAt = Infinity;
+          this.sendDungeonState(room, run);
+          this.broadcast(room, {
+            type: 'notice',
+            message: `¡${bossNames} está sellado! ${meta.hint}`,
+            tone: 'warn',
+          });
+        } else {
+          run.bossSpawned = true;
+          run.nextWaveAt = Infinity;
+          this.spawnDungeonBoss(run, room, now);
+          this.sendDungeonState(room, run);
+          this.broadcast(room, {
+            type: 'notice',
+            message: bosses.length > 1 ? `¡${bossNames} han llegado a la vez!` : `¡${bossNames} ha llegado!`,
+            tone: 'warn',
+          });
+        }
       }
     }
 
-    // Oleada/jefe limpio → programa el siguiente paso.
-    if (
-      run.waveIndex >= 1 &&
-      room.wilds.size === 0 &&
-      run.nextWaveAt === Infinity
-    ) {
-      if (run.waveIndex >= run.def.waves.length && run.bossSpawned) {
-        this.endDungeonRun(run, 'victory');
+    // Sala limpia: siguiente oleada, jefe o portal.
+    if (room.wilds.size === 0 && run.nextWaveAt === Infinity) {
+      if (run.bossSpawned) {
+        if (run.floorIndex >= run.totalFloors) {
+          this.endDungeonRun(run, 'victory');
+          return;
+        }
+        run.portalOpen = true;
+        run.portalWaitingCount = 0;
+        this.sendDungeonState(room, run);
+        this.broadcast(room, {
+          type: 'notice',
+          message: `La puerta al Nivel ${run.floorIndex + 1} se ha abierto. Todo el grupo debe pisar una runa del portal a la vez.`,
+          tone: 'good',
+        });
         return;
       }
-      run.nextWaveAt = now + run.def.waveDelayMs;
-      this.sendDungeonState(room, run);
+      if (run.wavesSpawnedOnFloor >= floorWaveTotal) {
+        if (!run.puzzleSolved) return;
+        run.nextWaveAt = now + Math.min(1800, run.def.waveDelayMs);
+        this.sendDungeonState(room, run);
+        return;
+      }
+      if (run.wavesSpawnedOnFloor >= 1) {
+        run.nextWaveAt = now + run.def.waveDelayMs;
+        this.sendDungeonState(room, run);
+      }
     }
+  }
+
+  private tickDungeonPortal(run: DungeonRun, room: Room, alive: Session[]): void {
+    const runeIndex = new Map<string, number>();
+    run.portalRunes.forEach((rune, index) => runeIndex.set(`${rune.x},${rune.y}`, index));
+    const onRunes = alive.filter((session) => {
+      const profile = session.profile;
+      return profile ? runeIndex.has(`${profile.x},${profile.y}`) : false;
+    });
+    const distinctRunes = new Set<number>();
+    for (const session of onRunes) {
+      const profile = session.profile!;
+      const index = runeIndex.get(`${profile.x},${profile.y}`);
+      if (index !== undefined) distinctRunes.add(index);
+    }
+    const waiting = distinctRunes.size;
+    if (waiting !== run.portalWaitingCount) {
+      const previous = run.portalWaitingCount;
+      run.portalWaitingCount = waiting;
+      this.sendDungeonState(room, run);
+      if (waiting > previous) {
+        this.broadcast(room, {
+          type: 'notice',
+          message: `Runa del portal ocupada (${waiting}/${alive.length}).`,
+          tone: 'info',
+        });
+      }
+    }
+    if (alive.length > 0 && onRunes.length === alive.length && distinctRunes.size === alive.length) {
+      this.advanceDungeonFloor(run, room);
+    }
+  }
+
+  private advanceDungeonFloor(run: DungeonRun, room: Room): void {
+    if (run.floorIndex >= run.totalFloors) return;
+    const now = Date.now();
+    for (const [summonId, summon] of [...room.summons.entries()]) {
+      room.summons.delete(summonId);
+      this.broadcast(room, { type: 'summon:removed', summonId, reason: 'run-ended' });
+    }
+    room.wilds.clear();
+    run.wavesSpawnedOnFloor = 0;
+    run.bossSpawned = false;
+    run.bossSpawnId = null;
+    run.bossSpawnIds = [];
+    run.enragedBossIds.clear();
+    run.nextWaveAt = now + run.def.waveDelayMs;
+    const arenaMap = getMap(room.mapId);
+    this.setupDungeonFloor(run, arenaMap, run.floorIndex + 1);
+
+    const offsets: Array<[number, number]> = [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ];
+    const base = arenaMap.spawn;
+    const placed: TilePos[] = [];
+    for (const session of room.sessions.values()) {
+      const profile = session.profile;
+      if (!profile) continue;
+      let spot: TilePos = { x: base.x, y: base.y };
+      for (const [dx, dy] of offsets) {
+        const candidate = { x: base.x + dx, y: base.y + dy };
+        if (!isWalkable(arenaMap, candidate.x, candidate.y)) continue;
+        if (placed.some((p) => p.x === candidate.x && p.y === candidate.y)) continue;
+        spot = candidate;
+        break;
+      }
+      placed.push(spot);
+      profile.x = spot.x;
+      profile.y = spot.y;
+      profile.dir = 'up';
+    }
+    for (const session of room.sessions.values()) {
+      const profile = session.profile;
+      if (!profile) continue;
+      this.sendProfile(session);
+      this.send(session, {
+        type: 'map:changed',
+        room: this.roomSnapshot(room, profile.id),
+        serverTime: now,
+      });
+    }
+    this.sendDungeonState(room, run);
+    this.broadcast(room, {
+      type: 'notice',
+      message: `¡Descendéis al Nivel ${run.floorIndex}/${run.totalFloors}! ${this.dungeonPuzzleMeta(run.puzzleMode).title}: ${this.dungeonPuzzleMeta(run.puzzleMode).hint}`,
+      tone: 'good',
+    });
   }
 
   private spawnDungeonWild(
@@ -2745,12 +4259,13 @@ export class GameServer {
     level: number,
     point: TilePos,
     now: number,
-    options: { boss?: boolean; hpMultiplier?: number } = {},
+    options: { boss?: boolean; hpMultiplier?: number; damageMultiplier?: number; bossDef?: DungeonBossDef } = {},
   ): WildEntity {
     const maxHp = Math.max(
       1,
       Math.round(wildMaxHp(speciesId, level) * run.scaling.enemyHpMultiplier * (options.hpMultiplier ?? 1)),
     );
+    const bossDef = options.bossDef;
     const wild: WildEntity = {
       id: randomUUID(),
       speciesId,
@@ -2768,18 +4283,20 @@ export class GameServer {
       threat: new Map(),
       tauntedBy: null,
       tauntUntil: 0,
-      damageMultiplier: run.scaling.enemyDamageMultiplier,
+      damageMultiplier: run.scaling.enemyDamageMultiplier * (options.damageMultiplier ?? 1),
       dungeonRunId: run.id,
       isBoss: options.boss ?? false,
-      nextPulseAt: now + 8000,
+      nextPulseAt: now + (bossDef?.pulseIntervalMs ?? 9000),
+      ...(bossDef ? { bossDef } : {}),
+      ...(bossDef?.summonIntervalMs ? { nextSummonAt: now + bossDef.summonIntervalMs } : {}),
     };
     room.wilds.set(wild.id, wild);
     this.broadcast(room, { type: 'wild:spawned', wild: toWildSpawn(wild) });
     return wild;
   }
 
-  private spawnDungeonWave(run: DungeonRun, room: Room, now: number): void {
-    const wave = run.def.waves[Math.min(run.waveIndex, run.def.waves.length) - 1];
+  private spawnDungeonWave(run: DungeonRun, room: Room, now: number, waveIndex: number): void {
+    const wave = run.def.waves[waveIndex];
     if (!wave) return;
     const spawnPoints = run.def.spawnPoints;
     let index = 0;
@@ -2794,17 +4311,29 @@ export class GameServer {
   }
 
   private spawnDungeonBoss(run: DungeonRun, room: Room, now: number): void {
-    const point = run.def.spawnPoints[0];
-    const wild = this.spawnDungeonWild(
-      run,
-      room,
-      run.def.boss.speciesId,
-      Math.max(run.def.boss.level, run.scaling.enemyLevel),
-      point,
-      now,
-      { boss: true, hpMultiplier: 3 },
-    );
-    run.bossSpawnId = wild.id;
+    const bosses = this.currentFloorBosses(run);
+    const ids: string[] = [];
+    bosses.forEach((boss, index) => {
+      const point = run.def.spawnPoints[(index * 3) % run.def.spawnPoints.length]!;
+      const wild = this.spawnDungeonWild(
+        run,
+        room,
+        boss.speciesId,
+        Math.max(boss.level, run.scaling.enemyLevel),
+        point,
+        now,
+        {
+          boss: true,
+          hpMultiplier: boss.hpMultiplier ?? 8,
+          damageMultiplier: boss.damageMultiplier ?? 1.5,
+          bossDef: boss,
+        },
+      );
+      ids.push(wild.id);
+    });
+    run.bossSpawnIds = ids;
+    run.bossSpawnId = ids[0] ?? null;
+    run.enragedBossIds.clear();
   }
 
   private endDungeonRun(run: DungeonRun, outcome: DungeonOutcome): void {
@@ -2821,16 +4350,17 @@ export class GameServer {
       let money = 0;
       let essences = 0;
       let animabolas = 0;
+      const synergyMult = 1 + run.synergyBonus;
       if (outcome === 'victory') {
-        money = run.def.rewards.money + (firstClearInfo?.firstClear ? run.def.firstClearBonus.money : 0);
-        essences = run.def.rewards.essences + (firstClearInfo?.firstClear ? run.def.firstClearBonus.essences : 0);
-        animabolas = run.def.rewards.animabolas + (firstClearInfo?.firstClear ? run.def.firstClearBonus.animabolas : 0);
+        money = Math.round((run.def.rewards.money + (firstClearInfo?.firstClear ? run.def.firstClearBonus.money : 0)) * synergyMult);
+        essences = Math.round((run.def.rewards.essences + (firstClearInfo?.firstClear ? run.def.firstClearBonus.essences : 0)) * synergyMult);
+        animabolas = Math.round((run.def.rewards.animabolas + (firstClearInfo?.firstClear ? run.def.firstClearBonus.animabolas : 0)) * synergyMult);
         profile.money += money;
         profile.essences += essences;
         profile.animabolas += animabolas;
       }
       const notices: string[] = [];
-      if (outcome === 'victory') this.grantPlayerXp(session, run.def.rewards.xp, notices);
+      if (outcome === 'victory') this.grantPlayerXp(session, Math.round(run.def.rewards.xp * synergyMult), notices);
       this.removeSummonsOfOwner(room!, profile.id, 'run-ended');
       this.clearEffects(session);
       if (profile.downed) {
@@ -2845,20 +4375,26 @@ export class GameServer {
         name: run.def.name,
         outcome,
         wavesCleared: run.waveIndex,
-        totalWaves: run.def.waves.length + 1,
+        totalWaves: run.def.waves.length,
+        floorsCleared: run.floorIndex,
+        discoveries: run.discoveries,
+        synergyBonus: run.synergyBonus,
         kills: run.kills,
         xpLost: 0,
-        xpGained: outcome === 'victory' ? Math.round(run.def.rewards.xp * this.partyMultiplierFor(profile)) : 0,
+        xpGained: outcome === 'victory' ? Math.round(run.def.rewards.xp * synergyMult * this.partyMultiplierFor(profile)) : 0,
         money,
         essences,
         animabolas,
         firstClear: firstClearInfo?.firstClear ?? false,
         altarRatio: run.altarMaxHp > 0 ? run.altarHp / run.altarMaxHp : 0,
+        puzzleSolved: run.puzzleSolved,
         durationMs: now - run.startedAt,
       };
       this.send(session, { type: 'dungeon:result', result: summary });
       const ret = run.returns.get(profile.id);
+      const town = MAPS['villa-raiz'];
       if (ret) this.relocatePlayer(session, ret.mapId, ret.channel, ret.x, ret.y, ret.dir);
+      else this.relocatePlayer(session, 'villa-raiz', Math.min(profile.channel, town.channels), town.spawn.x, town.spawn.y, town.spawn.dir);
       this.runByPlayer.delete(profile.id);
     }
     this.dungeonRuns.delete(run.roomKey);
@@ -2873,10 +4409,12 @@ export class GameServer {
     const profile = session.profile!;
     profile.hp = profile.maxHp;
     this.clearEffects(session, true);
-    const town = MAPS['villa-raiz'];
+    const cityId =
+      profile.lastCity && MAPS[profile.lastCity]?.kind === 'town' ? profile.lastCity : 'villa-raiz';
+    const town = MAPS[cityId];
     const channel = profile.channel <= town.channels ? profile.channel : 1;
-    this.relocatePlayer(session, 'villa-raiz', channel, town.spawn.x, town.spawn.y, town.spawn.dir);
-    this.sendNotice(session, 'Tu personaje cayó en combate. Ha despertado curado en Villa Raíz.', 'warn');
+    this.relocatePlayer(session, cityId, channel, town.spawn.x, town.spawn.y, town.spawn.dir);
+    this.sendNotice(session, `Tu personaje cayó en combate. Ha despertado curado en ${town.name}.`, 'warn');
   }
 
   private tickCompanionSkills(session: Session, room: Room, now: number): void {
@@ -2884,6 +4422,7 @@ export class GameServer {
     if (profile.team.length === 0) return;
 
     for (const member of [...profile.team].sort((a, b) => (a.teamSlot ?? 0) - (b.teamSlot ?? 0))) {
+      if (member.fallen) continue;
       const species = SPECIES[member.speciesId];
       const skill = species.skill;
       const readyAt = session.skillReadyAt.get(member.id) ?? 0;
@@ -2946,6 +4485,7 @@ export class GameServer {
         });
         this.commitProfile(session);
         this.sendProfile(session);
+        this.pushPartyForPlayer(profile.id);
       } else {
         if (this.activeShield(session, now)) continue;
         let danger = false;
@@ -3019,7 +4559,7 @@ export class GameServer {
       aggro: false,
       dir: 'down',
       targetId: null,
-      nextMoveAt: 0,
+      nextMoveAt: now + 500 + Math.floor(this.options.rng() * 1500),
       nextAttackAt: 0,
       expiresAt: now + room.wildTtlMs,
     };
@@ -3030,7 +4570,7 @@ export class GameServer {
     const session = this.activeByPlayerId.get(playerId);
     const profile = session?.profile;
     if (!session || !profile) return false;
-    profile.level = Math.max(1, Math.min(10, Math.floor(level)));
+    profile.level = Math.max(1, Math.min(MAX_PLAYER_LEVEL, Math.floor(level)));
     profile.xp = Math.max(0, Math.floor(xp));
     // Atajo de pruebas: los puntos disponibles reflejan los niveles ganados.
     profile.skillPoints = Math.max(0, profile.level - spentSkillPoints(profile.skills));

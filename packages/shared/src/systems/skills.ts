@@ -26,7 +26,18 @@ export function skillRank(profile: { skills: Record<string, number> }, skillId: 
 }
 
 /** Enfriamiento de una habilidad según su rango (antes de reducciones pasivas). */
+/** Habilidades que conservan enfriamiento; el resto puede usarse continuamente. */
+const COOLDOWN_SKILL_IDS = new Set([
+  'resurreccion',
+  'llamado-de-la-manada',
+  'lanza-solar',
+  'onda-sismica',
+  'vortice-abisal',
+  'devastacion-total',
+]);
+
 export function skillCooldownMs(def: SkillDef, rank: number): number {
+  if (def.kind === 'active' && !COOLDOWN_SKILL_IDS.has(def.id)) return 0;
   const idx = Math.max(0, Math.min(def.maxRank, Math.floor(rank)) - 1);
   if (def.cooldownByRank && def.cooldownByRank.length > 0) {
     return def.cooldownByRank[Math.min(idx, def.cooldownByRank.length - 1)];
@@ -94,7 +105,29 @@ export function maxHpWithSkills(profile: { level: number; role: RoleId; skills: 
 /** Enfriamiento real de una habilidad activa tras aplicar la reducción pasiva. */
 export function skillCooldownWithPassives(profile: SkillProfileSlice, def: SkillDef, rank: number): number {
   const cd = skillCooldownMs(def, rank) * (1 - passiveTotals(profile).cooldownReduction);
+  if (cd <= 0) return 0;
   return Math.max(500, Math.round(cd));
+}
+
+/** Coste de maná de una habilidad para un rango concreto. */
+export function skillManaCost(def: SkillDef, rank: number): number {
+  const idx = Math.max(0, Math.min(def.maxRank, Math.floor(rank)) - 1);
+  if (def.manaCostByRank && def.manaCostByRank.length > 0) {
+    return def.manaCostByRank[Math.min(idx, def.manaCostByRank.length - 1)];
+  }
+  return def.manaCost ?? 0;
+}
+
+/** Multiplicador de daño del Ataque Principal según su rango (rango 0 = ataque básico ×1). */
+export function attackSkillDamageMultiplier(
+  profile: { skills: Record<string, number> },
+  skillId = 'ataque-primario',
+): number {
+  const def = getSkill(skillId);
+  if (!def) return 1;
+  const rank = skillRank(profile, skillId);
+  if (rank <= 0) return skillId === 'ataque-primario' ? 1 : 0;
+  return skillEffectValue(def, 'special_attack', rank) ?? 1;
 }
 
 /** Puntos de habilidad gastados (suma de rangos). */
@@ -175,6 +208,8 @@ export function learnSkill(
 const PATTERN_LABEL: Record<SpecialAttackPattern, string> = {
   around1: 'Golpea a todos los enemigos adyacentes',
   around2: 'Daña en radio de 2 casillas',
+  around3: 'Daña en radio de 3 casillas',
+  vision: 'Golpea a todos los enemigos visibles en tu rango de visión',
   front1: 'Golpe instantáneo al objetivo de delante',
   line1: 'Disparo instantáneo en línea',
   line_pierce4: 'Atraviesa hasta 4 enemigos en línea',
@@ -206,6 +241,12 @@ export function skillEffectsText(def: SkillDef, rank: number): string {
         break;
       case 'heal_over_time':
         parts.push(`+${value} HP/s durante ${secs(effect.durationMs)}`);
+        break;
+      case 'mana_regen':
+        parts.push(`+${value} maná/s durante ${secs(effect.durationMs)}`);
+        break;
+      case 'xp_bonus':
+        parts.push(`+${pct(value)} XP durante ${secs(effect.durationMs)}`);
         break;
       case 'damage_buff':
         parts.push(`Daño ${mult(value)} durante ${secs(effect.durationMs)}`);
