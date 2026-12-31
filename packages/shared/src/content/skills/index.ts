@@ -48,6 +48,16 @@ export function getSkill(id: string): SkillDef | undefined {
   return SKILL_BY_ID[id];
 }
 
+/** Nombre visible de una habilidad para un rol (con variantes como el ataque múltiple de cada clase). */
+export function skillDisplayName(def: SkillDef, role?: RoleId | null): string {
+  return (role && def.roleNames?.[role]) || def.name;
+}
+
+/** Descripción visible de una habilidad para un rol (con variantes como el ataque múltiple). */
+export function skillDescription(def: SkillDef, role?: RoleId | null): string {
+  return (role && def.roleDescriptions?.[role]) || def.description;
+}
+
 /** Todas las habilidades que puede aprender un personaje de este rol. */
 export function skillsForRole(role: RoleId): SkillDef[] {
   return [...UNIVERSAL_SKILLS, ...ROLE_SKILLS[role]];

@@ -21,6 +21,15 @@ const ACTIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'shield',
   'damage_reduction',
   'xp_bonus',
+  'attack_speed',
+  'evasion',
+  'crit_chance',
+  'crit_damage',
+  'spell_power',
+  'spell_crit',
+  'thorns',
+  'lifesteal',
+  'healing_received',
 ];
 const PASSIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'max_hp',
@@ -28,9 +37,42 @@ const PASSIVE_EFFECT_KINDS: readonly SkillEffectKind[] = [
   'cooldown_reduction',
   'capture_bonus',
   'healing_received',
+  'damage_reduction',
+  'heal_power',
+  'attack_speed',
+  'crit_damage',
+  'skill_power',
+  'thorns_power',
+  'evasion',
+  'summon_power',
+  'lifesteal',
 ];
-const DIRECTION_PATTERNS: readonly SpecialAttackPattern[] = ['front1', 'line1', 'line_pierce4', 'splash_line', 'cone4'];
-const AREA_PATTERNS: readonly SpecialAttackPattern[] = ['around1', 'around2', 'around3', 'vision'];
+const DIRECTION_PATTERNS: readonly SpecialAttackPattern[] = [
+  'front1',
+  'line1',
+  'line_pierce4',
+  'splash_line',
+  'cone4',
+  'arc3',
+  'volley',
+  'ricochet',
+  'blast',
+  'chain',
+  'barrage',
+  'blades',
+  'bomb',
+];
+const AREA_PATTERNS: readonly SpecialAttackPattern[] = [
+  'around1',
+  'around2',
+  'around3',
+  'vision',
+  'cross',
+  'nova',
+  'supernova',
+  'smite',
+  'halo',
+];
 
 function duplicates(ids: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -87,6 +129,8 @@ export function validateContent(): string[] {
       }
       if (ROLE_BY_WEAPON[role.weapon] !== roleId) err(`Rol ${roleId}: ROLE_BY_WEAPON no apunta de vuelta.`);
       if (!role.name || !role.combatRole || !role.tagline || !role.description) err(`Rol ${roleId}: faltan textos.`);
+      if (!(role.maxMana > 0)) err(`Rol ${roleId}: maná máximo inválido.`);
+      if (!(role.manaGrowth > 0)) err(`Rol ${roleId}: crecimiento de maná inválido.`);
     }
     if (!ROLE_SKILLS[roleId] || ROLE_SKILLS[roleId].length === 0) err(`Rol ${roleId}: no tiene rama de habilidades.`);
   }
@@ -114,6 +158,13 @@ export function validateContent(): string[] {
     if (def.unlockLevel < 1 || def.unlockLevel > MAX_PLAYER_LEVEL) err(`Habilidad ${def.id}: nivel de desbloqueo inválido.`);
     if (def.maxRank < 1) err(`Habilidad ${def.id}: rango máximo inválido.`);
     if (def.effects.length === 0) err(`Habilidad ${def.id}: no declara efectos.`);
+    if (def.roleNames) {
+      for (const roleId of ROLE_IDS) {
+        if (!def.roleNames[roleId]?.trim()) err(`Habilidad ${def.id}: falta el nombre para el rol ${roleId}.`);
+      }
+      const names = ROLE_IDS.map((roleId) => def.roleNames?.[roleId]);
+      if (new Set(names).size !== names.length) err(`Habilidad ${def.id}: los nombres por rol deben ser distintos.`);
+    }
     if (def.kind === 'active') {
       if (def.hotbarSlot === null) {
         if (!def.hotkey) err(`Habilidad ${def.id}: activa sin ranura necesita una tecla especial.`);
@@ -141,7 +192,10 @@ export function validateContent(): string[] {
     for (const effect of def.effects) {
       if (effect.values.length < def.maxRank) err(`Habilidad ${def.id}: el efecto ${effect.kind} necesita un valor por rango.`);
       if (effect.values.some((v) => !Number.isFinite(v) || v <= 0)) err(`Habilidad ${def.id}: valores de ${effect.kind} inválidos.`);
-      if (ACTIVE_EFFECT_KINDS.includes(effect.kind) || effect.kind === 'taunt' || effect.kind === 'summon') {
+      if (
+        def.kind === 'active' &&
+        (ACTIVE_EFFECT_KINDS.includes(effect.kind) || effect.kind === 'taunt' || effect.kind === 'summon')
+      ) {
         if (!(effect.durationMs && effect.durationMs > 0)) err(`Habilidad ${def.id}: el efecto ${effect.kind} necesita duración.`);
       }
       if (effect.kind === 'revive' && effect.values.some((v) => v > 1)) {
@@ -154,8 +208,11 @@ export function validateContent(): string[] {
           }
           break;
         case 'party':
-          if (!ACTIVE_EFFECT_KINDS.includes(effect.kind)) {
-            err(`Habilidad ${def.id}: los poderes de grupo sólo aplican buffs (${effect.kind} no permitido).`);
+          if (
+            !ACTIVE_EFFECT_KINDS.includes(effect.kind) &&
+            !(effect.kind === 'special_attack' && effect.pattern && AREA_PATTERNS.includes(effect.pattern))
+          ) {
+            err(`Habilidad ${def.id}: los poderes de grupo sólo aplican buffs o un ataque en área (${effect.kind} no permitido).`);
           }
           break;
         case 'ally_downed':
@@ -177,6 +234,9 @@ export function validateContent(): string[] {
       err(`Habilidad ${def.id}: objetivo inválido.`);
     }
   }
+  const passiveKindsByRole = new Map<string, string>();
+  const activeKindsByRole = new Map<string, string>();
+  const patternsByRole = new Map<string, string>();
   for (const roleId of ROLE_IDS) {
     const own = ROLE_SKILLS[roleId] ?? [];
     for (const def of own) {
@@ -184,14 +244,32 @@ export function validateContent(): string[] {
     }
     if (duplicates(own.map((s) => s.id)).length > 0) err(`Rama ${roleId}: ids de habilidad duplicados.`);
     const actives = own.filter((s) => s.kind === 'active');
+    const coreActives = actives.filter((s) => s.hotbarSlot !== null);
+    const signatureActives = actives.filter((s) => s.hotbarSlot === null);
     const passives = own.filter((s) => s.kind === 'passive');
-    if (actives.length !== 4) err(`Rol ${roleId}: debe tener exactamente 4 habilidades activas propias.`);
+    if (coreActives.length !== 4) err(`Rol ${roleId}: debe tener exactamente 4 habilidades activas propias en la barra.`);
+    if (signatureActives.length !== 1) err(`Rol ${roleId}: debe tener exactamente 1 habilidad insignia fuera de la barra.`);
     if (passives.length !== 2) err(`Rol ${roleId}: debe tener exactamente 2 habilidades pasivas.`);
-    const activeLevels = actives.map((s) => s.unlockLevel).sort((a, b) => a - b);
-    if (activeLevels.join(',') !== '1,2,3,5') err(`Rol ${roleId}: las activas se abren en niveles 1, 2, 3 y 5.`);
-    const passiveLevels = passives.map((s) => s.unlockLevel).sort((a, b) => a - b);
-    if (passiveLevels.join(',') !== '4,7') err(`Rol ${roleId}: las pasivas se abren en niveles 4 y 7.`);
-    const ownSlots = actives.map((s) => s.hotbarSlot).sort((a, b) => (a ?? -1) - (b ?? -1));
+    for (const skill of signatureActives) {
+      if (!skill.hotkey) err(`Habilidad ${skill.id}: la activa insignia necesita tecla especial.`);
+      if (skill.unlockLevel < 30) err(`Habilidad ${skill.id}: la activa insignia debe desbloquearse en nivel 30 o superior.`);
+    }
+    const tierCounts = [0, 0, 0];
+    for (const skill of skillsForRole(roleId)) {
+      const tier =
+        skill.unlockLevel <= 29 ? 0 : skill.unlockLevel <= 59 ? 1 : skill.unlockLevel <= 89 ? 2 : -1;
+      if (tier < 0) {
+        err(`Rol ${roleId}: ${skill.id} debe desbloquearse entre los niveles 1 y 89 (3 etapas).`);
+      } else {
+        tierCounts[tier] += 1;
+      }
+    }
+    if (Math.max(...tierCounts) - Math.min(...tierCounts) > 1) {
+      err(
+        `Rol ${roleId}: las habilidades deben repartirse equitativamente entre las 3 etapas (${tierCounts.join('/')}).`,
+      );
+    }
+    const ownSlots = coreActives.map((s) => s.hotbarSlot).sort((a, b) => (a ?? -1) - (b ?? -1));
     if (ownSlots.join(',') !== '1,2,3,4') err(`Rol ${roleId}: las activas propias deben ocupar las ranuras 1..4.`);
     const hotbar = skillsForRole(roleId).filter((s) => s.kind === 'active' && s.hotbarSlot !== null);
     const slots = new Set(hotbar.map((s) => s.hotbarSlot));
@@ -203,6 +281,39 @@ export function validateContent(): string[] {
     }
     // Cada rol debe tener al menos un poder que afecte a la party.
     if (!actives.some((s) => s.target === 'party')) err(`Rol ${roleId}: necesita al menos un poder de grupo (target party).`);
+    // Las pasivas no se repiten entre roles: cada clase tiene su propio sello mecánico.
+    for (const passive of passives) {
+      for (const effect of passive.effects) {
+        const owner = passiveKindsByRole.get(effect.kind);
+        if (owner && owner !== roleId) {
+          err(`Pasiva repetida: ${roleId} y ${owner} comparten el efecto pasivo ${effect.kind}.`);
+        } else if (!owner) {
+          passiveKindsByRole.set(effect.kind, roleId);
+        }
+      }
+    }
+    // Los efectos activos y patrones de ataque tampoco se repiten entre ramas:
+    // cada clase mantiene una identidad mecánica propia.
+    for (const active of actives) {
+      for (const effect of active.effects) {
+        if (ACTIVE_EFFECT_KINDS.includes(effect.kind)) {
+          const owner = activeKindsByRole.get(effect.kind);
+          if (owner && owner !== roleId) {
+            err(`Efecto activo repetido: ${roleId} y ${owner} comparten ${effect.kind}.`);
+          } else if (!owner) {
+            activeKindsByRole.set(effect.kind, roleId);
+          }
+        }
+        if (effect.kind === 'special_attack' && effect.pattern) {
+          const owner = patternsByRole.get(effect.pattern);
+          if (owner && owner !== roleId) {
+            err(`Patrón repetido: ${roleId} y ${owner} comparten el patrón ${effect.pattern}.`);
+          } else if (!owner) {
+            patternsByRole.set(effect.pattern, roleId);
+          }
+        }
+      }
+    }
   }
 
   /* --------------------------------- Mapas --------------------------------- */

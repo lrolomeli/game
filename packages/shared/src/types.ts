@@ -12,7 +12,17 @@ export type SpeciesId =
   | 'burbujin';
 
 export type CreatureRole = 'attack' | 'heal' | 'shield';
-export type MusicId = 'menu' | 'town' | 'route' | 'forest' | 'lake';
+export type MusicId =
+  | 'menu'
+  | 'town'
+  | 'route'
+  | 'forest'
+  | 'lake'
+  | 'dungeon'
+  | 'cavern'
+  | 'abyss'
+  | 'sanctum'
+  | 'ruins';
 export type MapMusicId = Exclude<MusicId, 'menu'>;
 export type MapId =
   | 'villa-raiz'
@@ -45,7 +55,7 @@ export type MapId =
   | 'pantano-ambar'
   | 'ruinas-ambar';
 export type Gender = 'male' | 'female';
-export type WeaponId = 'basic' | 'sword' | 'knife' | 'staff' | 'wand' | 'bow' | 'gun' | 'stars';
+export type WeaponId = 'basic' | 'sword' | 'knife' | 'stars' | 'staff' | 'wand' | 'bow' | 'gun' | 'grimoire';
 /** Rol de batalla (clase) elegido en el registro. Es permanente. */
 export type RoleId = 'warrior' | 'cleric' | 'assassin' | 'sorcerer' | 'archer' | 'gunslinger' | 'summoner';
 export type CombatRole = 'Tanque' | 'Sanador' | 'DPS cuerpo a cuerpo' | 'DPS mágico' | 'DPS a distancia' | 'Invocador';
@@ -133,8 +143,31 @@ export type ActiveEffectKind =
   | 'damage_buff'
   | 'shield'
   | 'damage_reduction'
-  | 'xp_bonus';
-export type PassiveEffectKind = 'max_hp' | 'weapon_damage' | 'cooldown_reduction' | 'capture_bonus' | 'healing_received';
+  | 'xp_bonus'
+  | 'attack_speed'
+  | 'evasion'
+  | 'crit_chance'
+  | 'crit_damage'
+  | 'spell_power'
+  | 'spell_crit'
+  | 'thorns'
+  | 'lifesteal'
+  | 'healing_received';
+export type PassiveEffectKind =
+  | 'max_hp'
+  | 'weapon_damage'
+  | 'cooldown_reduction'
+  | 'capture_bonus'
+  | 'healing_received'
+  | 'damage_reduction'
+  | 'heal_power'
+  | 'attack_speed'
+  | 'crit_damage'
+  | 'skill_power'
+  | 'thorns_power'
+  | 'evasion'
+  | 'summon_power'
+  | 'lifesteal';
 export type SpecialAttackPattern =
   | 'around1'
   | 'around2'
@@ -144,7 +177,20 @@ export type SpecialAttackPattern =
   | 'line1'
   | 'line_pierce4'
   | 'splash_line'
-  | 'cone4';
+  | 'cone4'
+  | 'arc3'
+  | 'volley'
+  | 'ricochet'
+  | 'blast'
+  | 'chain'
+  | 'cross'
+  | 'nova'
+  | 'barrage'
+  | 'supernova'
+  | 'blades'
+  | 'smite'
+  | 'halo'
+  | 'bomb';
 /** Efectos instantáneos (no dejan un buff en el objetivo). */
 export type InstantEffectKind = 'special_attack' | 'explosion' | 'taunt' | 'summon' | 'revive';
 /** Estados que se aplican a los animales salvajes. */
@@ -165,6 +211,10 @@ export interface SkillDef {
   id: string;
   classId: SkillClassId;
   name: string;
+  /** Nombres específicos por rol (el ataque múltiple universal cambia de nombre en cada clase). */
+  roleNames?: Partial<Record<RoleId, string>>;
+  /** Descripciones específicas por rol para habilidades universales con mecánicas de clase. */
+  roleDescriptions?: Partial<Record<RoleId, string>>;
   short: string;
   kind: 'active' | 'passive';
   unlockLevel: number;
@@ -195,6 +245,10 @@ export interface RoleDef {
   description: string;
   /** Arma que obtiene el rol al superar su prueba de nivel 3. */
   weapon: WeaponId;
+  /** Maná máximo al nivel 1 (los roles mágicos tienen mucho más). */
+  maxMana: number;
+  /** Maná máximo adicional por cada nivel subido. */
+  manaGrowth: number;
   color: string;
 }
 
@@ -236,9 +290,11 @@ export interface PlayerProfile {
   animabolas: number;
   /** Pociones curativas obtenidas como botín o compradas en el bazar. */
   potions: number;
+  /** Pociones de maná consumibles. */
+  manaPotions?: number;
   /** Mapas de regreso a Villa Raíz (consumibles). */
   returnMaps: number;
-  /** Maná actual y máximo (por ahora ilimitado). */
+  /** Maná actual y máximo de la clase. */
   mana: number;
   maxMana: number;
   /** Objetos para revivir a un animal caído. */
@@ -337,6 +393,8 @@ export interface AttackHit {
   damage: number;
   hp: number;
   defeated: boolean;
+  /** Golpe crítico (sólo informativo para el cliente). */
+  crit?: boolean;
 }
 
 export interface MusicTrackDef {
@@ -351,6 +409,8 @@ export interface MusicTrackDef {
   /** Archivo .wav opcional (no se copia por defecto por tamaño). */
   wav: string;
   durationSec: number;
+  /** Catálogo de origen relativo a la raíz del repo; si falta, usa MUSIC_SOURCE_RELATIVE. */
+  source?: string;
 }
 
 /* ----------------------------------- Amigos ----------------------------------- */

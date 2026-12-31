@@ -1,7 +1,7 @@
 import type { WeaponId } from '../types';
 
 export type WeaponKind = 'melee' | 'projectile';
-export type WeaponPattern = 'arc' | 'line' | 'splash' | 'cone';
+export type WeaponPattern = 'arc' | 'line' | 'splash' | 'cone' | 'spirit';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -21,9 +21,9 @@ export interface WeaponDef {
 }
 
 /** Todas las armas: `basic` es el arma de aprendiz; el resto son armas de rol. */
-export const WEAPON_IDS: readonly WeaponId[] = ['basic', 'sword', 'knife', 'staff', 'wand', 'bow', 'gun', 'stars'];
+export const WEAPON_IDS: readonly WeaponId[] = ['basic', 'sword', 'knife', 'stars', 'staff', 'wand', 'bow', 'gun', 'grimoire'];
 /** Armas que se obtienen al superar la prueba de un rol (nivel 3). */
-export const ROLE_WEAPON_IDS: readonly WeaponId[] = ['sword', 'knife', 'staff', 'wand', 'bow', 'gun', 'stars'];
+export const ROLE_WEAPON_IDS: readonly WeaponId[] = ['sword', 'stars', 'staff', 'wand', 'bow', 'gun', 'grimoire'];
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   basic: {
@@ -64,6 +64,19 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     baseDamage: 6,
     maxTargets: 3,
     color: '#d7e6c8',
+  },
+  stars: {
+    id: 'stars',
+    name: 'Estrellas arrojadizas',
+    focus: 'Proyectil · abanico múltiple',
+    description: 'Abanico de tres estrellas que puede alcanzar hasta a 3 salvajes a la vez. El arma veloz del Asesino.',
+    kind: 'projectile',
+    pattern: 'cone',
+    range: 7,
+    cooldownMs: 320,
+    baseDamage: 5,
+    maxTargets: 3,
+    color: '#7fe3ff',
   },
   staff: {
     id: 'staff',
@@ -117,18 +130,18 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     maxTargets: 1,
     color: '#ffd166',
   },
-  stars: {
-    id: 'stars',
-    name: 'Estrellas',
-    focus: 'Múltiples objetivos',
-    description: 'Abanico de tres estrellas que puede alcanzar hasta a 3 salvajes a la vez.',
+  grimoire: {
+    id: 'grimoire',
+    name: 'Grimorio',
+    focus: 'Proyectil · espíritu que salta',
+    description: 'Libro de espíritus animales: invoca un espíritu que golpea al primer salvaje de la línea y salta a otro cercano (hasta 2 objetivos).',
     kind: 'projectile',
-    pattern: 'cone',
-    range: 7,
-    cooldownMs: 320,
-    baseDamage: 5,
-    maxTargets: 3,
-    color: '#7fe3ff',
+    pattern: 'spirit',
+    range: 6,
+    cooldownMs: 460,
+    baseDamage: 7,
+    maxTargets: 2,
+    color: '#a8e6ff',
   },
 };
 

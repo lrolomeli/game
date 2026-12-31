@@ -15,6 +15,7 @@ import {
   getMap,
   getSkill,
   getTheme,
+  skillDisplayName,
   isAdjacent,
   isWalkable,
   offsetTile,
@@ -91,6 +92,10 @@ interface WildView {
   aggro: boolean;
   boss: boolean;
   scale: number;
+  frozen: boolean;
+  poisoned: boolean;
+  baseTint: number | null;
+  ice: Phaser.GameObjects.Graphics;
   container: Phaser.GameObjects.Container;
   sprite: Phaser.GameObjects.Sprite;
   label: Phaser.GameObjects.Text;
@@ -136,6 +141,7 @@ interface HurtPayload {
   damage: number;
   absorbed: number;
   hp: number;
+  evaded?: boolean;
 }
 
 interface SummonSnapshotPayload {
@@ -177,12 +183,13 @@ interface AbilityCastPayload {
   playerId: string;
   skillId: string;
   dir?: Direction;
-  kind?: ActiveEffectKind | 'special_attack';
+  kind?: ActiveEffectKind | 'special_attack' | 'poison';
   hits?: AttackHit[];
   heal?: number;
   shield?: number;
   haste?: number;
   damageBuff?: number;
+  effectValue?: number;
   durationMs?: number;
   pattern?: SpecialAttackPattern;
   color?: string;
@@ -387,7 +394,10 @@ export class WorldScene extends Phaser.Scene {
         const def = getSkill(skillId);
         if (!def) continue;
         if (profile && profile.level < def.unlockLevel) {
-          this.bridge.interact({ kind: 'info', label: `«${def.name}» se desbloquea en el nivel ${def.unlockLevel}` });
+          this.bridge.interact({
+            kind: 'info',
+            label: `«${skillDisplayName(def, profile.role)}» se desbloquea en el nivel ${def.unlockLevel}`,
+          });
           continue;
         }
         this.bridge.castAbility(skillId, local.dir);
@@ -511,7 +521,8 @@ export class WorldScene extends Phaser.Scene {
     const profile = this.bridge.getLocalPlayer();
     if (!local || !profile) return;
     const weapon = WEAPONS[profile.weapon];
-    local.nextAttackAt = this.time.now + weapon.cooldownMs + 15;
+    const speed = this.bridge.getAttackSpeedMultiplier();
+    local.nextAttackAt = this.time.now + weapon.cooldownMs / speed + 15;
     if (local.dir !== dir) this.faceLocal(dir);
     this.bridge.sendAttack(dir);
     this.playAttackEffect(profile.id, profile.weapon, dir, local.x, local.y);
@@ -522,10 +533,11 @@ export class WorldScene extends Phaser.Scene {
     const profile = this.bridge.getLocalPlayer();
     if (!local || !profile) return;
     const weapon = WEAPONS[profile.weapon];
-    local.nextAttackAt = this.time.now + Math.max(weapon.cooldownMs, SECONDARY_ATTACK_COOLDOWN_MS) + 15;
+    const speed = this.bridge.getAttackSpeedMultiplier();
+    local.nextAttackAt = this.time.now + Math.max(weapon.cooldownMs, SECONDARY_ATTACK_COOLDOWN_MS) / speed + 15;
     if (local.dir !== dir) this.faceLocal(dir);
     this.bridge.sendSecondaryAttack(dir);
-    this.playSecondaryAttackEffect(profile.id);
+    this.playSecondaryAttackEffect(profile.id, profile.role);
   }
 
   /* ---------------------------------- Mundo ---------------------------------- */
@@ -1025,19 +1037,25 @@ export class WorldScene extends Phaser.Scene {
   }
 
   /**
-   * Zoom de cámara para aprovechar pantallas anchas sin pixelado borroso:
-   * zoom 3 hasta 1600 px de ancho, 4 en pantallas mayores, y nunca menor del
-   * necesario para que el mundo visible no supere el tamaño del mapa.
+   * Zoom de cámara referido a una vista fija de 960×540 a zoom 3:
+   * el contenido (mapa, sprites, FX) se escala de forma uniforme con el
+   * tamaño de la pantalla, de modo que el rango visible de mundo sea el
+   * mismo en cualquier resolución. Si el mapa es más pequeño que esa vista,
+   * se aumenta el zoom lo justo para no mostrar fuera de sus límites.
    */
   private cameraZoom(): number {
     const width = Math.max(320, this.scale.width || 960);
     const height = Math.max(200, this.scale.height || 540);
-    const base = width >= 1600 ? 4 : 3;
+    const REFERENCE_WIDTH = 960;
+    const REFERENCE_HEIGHT = 540;
+    const REFERENCE_ZOOM = 3;
+    const base =
+      REFERENCE_ZOOM * Math.min(width / REFERENCE_WIDTH, height / REFERENCE_HEIGHT);
     const map = this.mapId ? getMap(this.mapId) : null;
     if (!map) return base;
     const fit = Math.max(
-      Math.ceil(width / (map.width * TILE_SIZE)),
-      Math.ceil(height / (map.height * TILE_SIZE)),
+      width / (map.width * TILE_SIZE),
+      height / (map.height * TILE_SIZE),
     );
     return Math.max(base, fit);
   }
@@ -1132,9 +1150,11 @@ export class WorldScene extends Phaser.Scene {
     const barFill = this.add.rectangle(boss ? -14 : -7.5, -18 - lift, boss ? 28 : 15, boss ? 4 : 2.5, 0x5ad16a).setOrigin(0, 0.5);
     const shadow = this.add.ellipse(0, -1, 14 * scale, 5 * scale, 0x120c14, 0.3);
     const children: Phaser.GameObjects.GameObject[] = [shadow, sprite, label, barBg, barFill];
+    let baseTint: number | null = null;
     if (dungeon) {
       // Las bestias de la mazmorra se ven retorcidas: tono enfermizo y ojos rojos.
-      sprite.setTint(boss ? 0xff6a4a : 0xa85078);
+      baseTint = boss ? 0xff6a4a : 0xa85078;
+      sprite.setTint(baseTint);
       const eyeScale = Math.min(scale, 3.8);
       const eyeY = -9 * eyeScale;
       const eyeX = 3.1 * eyeScale;
@@ -1144,9 +1164,16 @@ export class WorldScene extends Phaser.Scene {
         this.add.circle(eyeX, eyeY, eyeR, 0xff1a1a, 1),
       );
     } else {
-      const areaTint = this.wildTintForMap(this.mapId);
-      if (areaTint !== null) sprite.setTint(areaTint);
+      baseTint = this.wildTintForMap(this.mapId);
+      if (baseTint !== null) sprite.setTint(baseTint);
     }
+    const ice = this.add.graphics();
+    ice.fillStyle(0x8fdcff, 0.35);
+    ice.fillEllipse(0, -8 * scale, 18 * scale, 22 * scale);
+    ice.lineStyle(1.5, 0xe8fbff, 0.9);
+    ice.strokeEllipse(0, -8 * scale, 18 * scale, 22 * scale);
+    ice.setVisible(false);
+    children.push(ice);
     container.add(children);
     const view: WildView = {
       id: wild.id,
@@ -1157,6 +1184,10 @@ export class WorldScene extends Phaser.Scene {
       aggro: wild.aggro,
       boss,
       scale,
+      frozen: Boolean(wild.frozen),
+      poisoned: Boolean(wild.poisoned),
+      baseTint,
+      ice,
       container,
       sprite,
       label,
@@ -1181,13 +1212,29 @@ export class WorldScene extends Phaser.Scene {
       view.maxHp = spawn.maxHp;
       view.aggro = spawn.aggro;
       view.level = spawn.level;
+      view.frozen = Boolean(spawn.frozen);
+      view.poisoned = Boolean(spawn.poisoned);
     }
     const ratio = Math.max(0, Math.min(1, view.hp / Math.max(1, view.maxHp)));
-    view.label.setText(`${view.boss ? 'JEFE ' : ''}${view.aggro ? '!' : ''}Nv.${view.level}`);
-    view.label.setColor(view.boss ? '#ff8a5a' : view.aggro ? '#ffb46e' : '#fff6dc');
+    view.label.setText(
+      `${view.frozen ? '❄ ' : ''}${view.poisoned ? '☠ ' : ''}${view.boss ? 'JEFE ' : ''}${view.aggro ? '!' : ''}Nv.${view.level}`,
+    );
+    view.label.setColor(
+      view.frozen ? '#bff4ff' : view.poisoned ? '#a8f08a' : view.boss ? '#ff8a5a' : view.aggro ? '#ffb46e' : '#fff6dc',
+    );
+    view.ice.setVisible(view.frozen);
+    this.refreshWildTint(view);
     view.barFill.width = (view.boss ? 28 : 15) * ratio;
     const color = ratio > 0.5 ? 0x5ad16a : ratio > 0.2 ? 0xf0c24f : 0xe86a5a;
     view.barFill.setFillStyle(color, 1);
+  }
+
+  private refreshWildTint(view: WildView): void {
+    if (!view.sprite.active) return;
+    if (view.frozen) view.sprite.setTint(0x9fe8ff);
+    else if (view.poisoned) view.sprite.setTint(0x9be27a);
+    else if (view.baseTint !== null) view.sprite.setTint(view.baseTint);
+    else view.sprite.clearTint();
   }
 
   private handleWildSpawned(wild: WildSpawn): void {
@@ -1818,7 +1865,7 @@ export class WorldScene extends Phaser.Scene {
     const startX = bodyX + dx * 8;
     const startY = bodyY + dy * 5;
     if (weapon.pattern === 'cone') {
-      // Las estrellas recorren todo el alcance del Invocador.
+      // Las estrellas arrojadizas del Asesino recorren todo su alcance en abanico.
       for (const side of [-1, 0, 1]) {
         const end = this.weaponEndWorld(tileX, tileY, dir, weapon.range, side);
         const star = this.add.image(startX, startY, 'fx_star').setDepth(9).setScale(1.1);
@@ -1832,6 +1879,46 @@ export class WorldScene extends Phaser.Scene {
           onComplete: () => star.destroy(),
         });
       }
+      return;
+    }
+
+    if (weapon.pattern === 'spirit') {
+      // Espíritu del grimorio: viaja en línea y salta a un objetivo cercano.
+      const end = this.weaponEndWorld(tileX, tileY, dir, weapon.range);
+      const spirit = this.add
+        .image(startX, startY, 'fx_orb')
+        .setDepth(9)
+        .setTint(0xa8e6ff)
+        .setScale(1.2)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: spirit,
+        x: end.x,
+        y: end.y,
+        duration: Math.max(200, weapon.range * 34),
+        ease: 'Linear',
+        onComplete: () => {
+          spirit.destroy();
+          const bounceX = end.x + (dir === 'up' || dir === 'down' ? 26 : 0);
+          const bounceY = end.y + (dir === 'left' || dir === 'right' ? 26 : 0);
+          const spark = this.add
+            .image(end.x, end.y, 'fx_star')
+            .setDepth(9)
+            .setTint(0xffe17a)
+            .setScale(0.9)
+            .setBlendMode(Phaser.BlendModes.ADD);
+          this.tweens.add({
+            targets: spark,
+            x: bounceX,
+            y: bounceY,
+            angle: 180,
+            alpha: 0,
+            duration: 230,
+            ease: 'Quad.easeOut',
+            onComplete: () => spark.destroy(),
+          });
+        },
+      });
       return;
     }
 
@@ -2053,7 +2140,7 @@ export class WorldScene extends Phaser.Scene {
 
   /** Dibujo luminoso común al lanzar cualquier ataque de habilidad. */
   private playAttackFlourish(x: number, y: number, color: number, pattern: string): void {
-    const radius = pattern === 'around3' || pattern === 'cone4' ? 42 : 28;
+    const radius = pattern === 'around3' || pattern === 'halo' || pattern === 'cone4' ? 42 : 28;
     const sigil = this.add.graphics().setDepth(8).setPosition(x, y);
     sigil.lineStyle(3, color, 0.85);
     sigil.strokeCircle(0, 0, radius);
@@ -2098,17 +2185,484 @@ export class WorldScene extends Phaser.Scene {
     }
   }
 
-  /** Ataque principal secundario (Nv. 30): onda expansiva que golpea a varios animales. */
-  private playSecondaryAttackEffect(playerId: string): void {
+  private playerRole(playerId: string): RoleId | undefined {
+    const local = this.bridge.getLocalPlayer();
+    if (local?.id === playerId) return local.role;
+    return this.remotes.get(playerId)?.role;
+  }
+
+  /** Ataque múltiple (Nv. 30): cada rol tiene su propio gesto visual. */
+  private playSecondaryAttackEffect(
+    playerId: string,
+    roleOverride?: RoleId | null,
+    info?: { dir?: Direction; hits?: AttackHit[] },
+  ): void {
     const actor = this.actorPosition(playerId);
     if (!actor) return;
     const x = actor.x;
     const y = actor.y - 10;
-    const ring = this.add.graphics().setDepth(9);
+    const role = roleOverride ?? this.playerRole(playerId);
+
+    if (role === 'warrior') {
+      const steel = 0xe8edf5;
+      const gold = 0xf4d35e;
+      const dust = this.add.graphics().setDepth(8).setPosition(x, y);
+      dust.fillStyle(gold, 0.12);
+      dust.fillCircle(0, 0, 44);
+      dust.lineStyle(4, gold, 0.85);
+      dust.strokeCircle(0, 0, 42);
+      this.tweens.add({
+        targets: dust,
+        scaleX: 1.28,
+        scaleY: 1.28,
+        alpha: 0,
+        duration: 340,
+        ease: 'Cubic.easeOut',
+        onComplete: () => dust.destroy(),
+      });
+      const blades = this.add.graphics().setDepth(9).setPosition(x, y);
+      for (let i = 0; i < 3; i++) {
+        const radius = 46 - i * 11;
+        blades.lineStyle(5 - i, i === 0 ? 0xffffff : steel, 0.9 - i * 0.18);
+        blades.beginPath();
+        blades.arc(0, 0, radius, -0.85, 0.85, false);
+        blades.strokePath();
+        blades.beginPath();
+        blades.arc(0, 0, radius, Math.PI - 0.85, Math.PI + 0.85, false);
+        blades.strokePath();
+      }
+      this.tweens.add({
+        targets: blades,
+        angle: 210,
+        scaleX: 1.25,
+        scaleY: 1.25,
+        alpha: 0,
+        duration: 360,
+        ease: 'Cubic.easeOut',
+        onComplete: () => blades.destroy(),
+      });
+      for (let i = 0; i < 12; i++) {
+        const angle = (Math.PI * 2 * i) / 12 + 0.25;
+        const shard = this.add
+          .image(x + Math.cos(angle) * 22, y + Math.sin(angle) * 22, 'fx_bullet')
+          .setDepth(9)
+          .setTint(i % 2 === 0 ? gold : steel)
+          .setScale(1.05);
+        this.tweens.add({
+          targets: shard,
+          x: x + Math.cos(angle) * 68,
+          y: y + Math.sin(angle) * 68,
+          alpha: 0,
+          duration: 360,
+          ease: 'Quad.easeOut',
+          onComplete: () => shard.destroy(),
+        });
+      }
+      this.cameras.main.shake(140, 0.005);
+      return;
+    }
+
+    if (role === 'cleric') {
+      const gold = 0xffe08a;
+      const ivory = 0xfff6d8;
+      const halo = this.add.graphics().setDepth(8).setPosition(x, y);
+      halo.fillStyle(gold, 0.1);
+      halo.fillCircle(0, 0, 40);
+      halo.lineStyle(5, gold, 0.9);
+      halo.strokeCircle(0, 0, 38);
+      halo.lineStyle(2, ivory, 0.9);
+      halo.strokeCircle(0, 0, 24);
+      for (let i = 0; i < 12; i++) {
+        const angle = (Math.PI * 2 * i) / 12;
+        const outer = i % 2 === 0 ? 50 : 44;
+        halo.lineStyle(i % 2 === 0 ? 3 : 2, i % 2 === 0 ? gold : ivory, 0.75);
+        halo.beginPath();
+        halo.moveTo(Math.cos(angle) * 28, Math.sin(angle) * 28);
+        halo.lineTo(Math.cos(angle) * outer, Math.sin(angle) * outer);
+        halo.strokePath();
+      }
+      this.tweens.add({
+        targets: halo,
+        scaleX: 1.3,
+        scaleY: 1.3,
+        alpha: 0,
+        duration: 520,
+        ease: 'Cubic.easeOut',
+        onComplete: () => halo.destroy(),
+      });
+      const pillar = this.add.graphics().setDepth(8);
+      pillar.lineStyle(4, gold, 0.35);
+      pillar.lineBetween(x, y - 66, x, y + 8);
+      pillar.lineStyle(1, ivory, 0.9);
+      pillar.lineBetween(x, y - 62, x, y + 6);
+      this.tweens.add({ targets: pillar, alpha: 0, duration: 400, onComplete: () => pillar.destroy() });
+      for (let i = 0; i < 10; i++) {
+        const angle = (Math.PI * 2 * i) / 10;
+        const startX = x + Math.cos(angle) * 34;
+        const startY = y + Math.sin(angle) * 22;
+        const spark = this.add
+          .image(startX, startY, 'fx_star')
+          .setDepth(10)
+          .setTint(i % 2 === 0 ? gold : ivory)
+          .setScale(0.75)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: spark,
+          x: startX + Math.cos(angle) * 8,
+          y: y - 42 - (i % 4) * 5,
+          angle: 180,
+          alpha: 0,
+          duration: 540 + i * 22,
+          delay: i * 18,
+          ease: 'Quad.easeOut',
+          onComplete: () => spark.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (role === 'assassin') {
+      const violet = 0xc6a7ff;
+      const white = 0xffffff;
+      const dark = 0x6b46d6;
+      const sigil = this.add.graphics().setDepth(9).setPosition(x, y);
+      for (let i = 0; i < 4; i++) {
+        const radius = 42 - i * 8;
+        const start = i * 0.5;
+        sigil.lineStyle(i === 0 ? 4 : 2, i % 2 === 0 ? white : violet, 0.9 - i * 0.12);
+        sigil.beginPath();
+        sigil.arc(0, 0, radius, start, start + 0.95, false);
+        sigil.strokePath();
+        sigil.beginPath();
+        sigil.arc(0, 0, radius, start + Math.PI, start + Math.PI + 0.95, false);
+        sigil.strokePath();
+      }
+      this.tweens.add({
+        targets: sigil,
+        angle: -260,
+        scaleX: 1.3,
+        scaleY: 1.3,
+        alpha: 0,
+        duration: 300,
+        ease: 'Cubic.easeOut',
+        onComplete: () => sigil.destroy(),
+      });
+      for (let i = 0; i < 14; i++) {
+        const angle = (Math.PI * 2 * i) / 14 + 0.2;
+        const streak = this.add
+          .image(x + Math.cos(angle) * 12, y + Math.sin(angle) * 12, 'fx_star')
+          .setDepth(10)
+          .setTint(i % 3 === 0 ? white : i % 3 === 1 ? violet : dark)
+          .setScale(0.65)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: streak,
+          x: x + Math.cos(angle + 0.35) * 62,
+          y: y + Math.sin(angle + 0.35) * 62,
+          angle: 280,
+          alpha: 0,
+          duration: 280 + (i % 4) * 25,
+          ease: 'Quad.easeOut',
+          onComplete: () => streak.destroy(),
+        });
+      }
+      const slash = this.add.graphics().setDepth(9).setPosition(x, y);
+      slash.lineStyle(5, white, 0.85);
+      slash.beginPath();
+      slash.arc(0, 0, 32, -2.4, -1.2, false);
+      slash.strokePath();
+      this.tweens.add({
+        targets: slash,
+        scaleX: 1.3,
+        scaleY: 1.3,
+        alpha: 0,
+        duration: 240,
+        onComplete: () => slash.destroy(),
+      });
+      return;
+    }
+
+    if (role === 'sorcerer') {
+      const violet = 0xb98cff;
+      const pink = 0xff7ad9;
+      const rune = this.add.graphics().setDepth(8).setPosition(x, y);
+      rune.fillStyle(violet, 0.12);
+      rune.fillCircle(0, 0, 42);
+      rune.lineStyle(3, violet, 0.9);
+      rune.strokeCircle(0, 0, 42);
+      rune.lineStyle(2, pink, 0.85);
+      rune.strokeCircle(0, 0, 28);
+      const points = Array.from({ length: 6 }, (_, i) => {
+        const angle = (Math.PI * 2 * i) / 6;
+        return { x: Math.cos(angle) * 40, y: Math.sin(angle) * 40 };
+      });
+      rune.lineStyle(2, 0xffffff, 0.55);
+      for (let offset = 0; offset < 2; offset++) {
+        rune.beginPath();
+        for (let i = 0; i < 3; i++) {
+          const point = points[(i * 2 + offset) % 6]!;
+          if (i === 0) rune.moveTo(point.x, point.y);
+          else rune.lineTo(point.x, point.y);
+        }
+        rune.closePath();
+        rune.strokePath();
+      }
+      for (let i = 0; i < 12; i++) {
+        const angle = (Math.PI * 2 * i) / 12;
+        rune.lineStyle(2, i % 3 === 0 ? pink : violet, 0.8);
+        rune.beginPath();
+        rune.moveTo(Math.cos(angle) * 46, Math.sin(angle) * 46);
+        rune.lineTo(Math.cos(angle) * 52, Math.sin(angle) * 52);
+        rune.strokePath();
+      }
+      this.tweens.add({
+        targets: rune,
+        angle: 120,
+        scaleX: 1.35,
+        scaleY: 1.35,
+        alpha: 0,
+        duration: 520,
+        ease: 'Cubic.easeOut',
+        onComplete: () => rune.destroy(),
+      });
+      for (let i = 0; i < 8; i++) {
+        const angle = (Math.PI * 2 * i) / 8 + 0.39;
+        const orb = this.add
+          .image(x + Math.cos(angle) * 18, y + Math.sin(angle) * 18, 'fx_orb')
+          .setDepth(9)
+          .setTint(i % 2 === 0 ? violet : pink)
+          .setScale(0.85)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: orb,
+          x: x + Math.cos(angle) * 68,
+          y: y + Math.sin(angle) * 68,
+          scale: 1.35,
+          alpha: 0,
+          duration: 460,
+          delay: i * 15,
+          ease: 'Quad.easeOut',
+          onComplete: () => orb.destroy(),
+        });
+      }
+      // Relámpago recto hasta el primer impacto y ramificación automática a los cercanos.
+      const dir = info?.dir ?? 'down';
+      const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+      const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
+      const hitViews = (info?.hits ?? [])
+        .map((hit) => this.wildViews.get(hit.spawnId))
+        .filter((view): view is WildView => Boolean(view));
+      const endX = hitViews[0] ? hitViews[0]!.container.x : x + dx * 16 * 7;
+      const endY = hitViews[0] ? hitViews[0]!.container.y - 9 : y + dy * 16 * 7;
+      this.drawLightningBolt(x + dx * 8, y - 3 + dy * 5, endX, endY, violet, 0xffffff);
+      for (let i = 1; i < hitViews.length; i++) {
+        this.drawLightningBolt(endX, endY, hitViews[i]!.container.x, hitViews[i]!.container.y - 9, i % 2 === 0 ? violet : pink, 0xffffff);
+      }
+      for (const view of hitViews) {
+        const puff = this.add.graphics().setDepth(9);
+        puff.fillStyle(0x8ef08a, 0.25);
+        puff.fillCircle(view.container.x, view.container.y - 8, 10);
+        puff.lineStyle(2, 0x9be27a, 0.9);
+        puff.strokeCircle(view.container.x, view.container.y - 8, 11);
+        this.tweens.add({
+          targets: puff,
+          scaleX: 1.8,
+          scaleY: 1.8,
+          alpha: 0,
+          duration: 480,
+          onComplete: () => puff.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (role === 'archer') {
+      const green = 0x9be27a;
+      const pale = 0xe9ffd6;
+      const gust = this.add.graphics().setDepth(8).setPosition(x, y);
+      gust.lineStyle(3, green, 0.85);
+      gust.strokeCircle(0, 0, 38);
+      gust.lineStyle(2, pale, 0.75);
+      for (let i = 0; i < 4; i++) {
+        const start = (Math.PI / 2) * i + 0.3;
+        gust.beginPath();
+        gust.arc(0, 0, 46 - i * 4, start, start + 0.9, false);
+        gust.strokePath();
+      }
+      this.tweens.add({
+        targets: gust,
+        angle: 150,
+        scaleX: 1.35,
+        scaleY: 1.35,
+        alpha: 0,
+        duration: 400,
+        ease: 'Cubic.easeOut',
+        onComplete: () => gust.destroy(),
+      });
+      for (let i = 0; i < 12; i++) {
+        const angle = (Math.PI * 2 * i) / 12 + 0.12;
+        const arrow = this.add
+          .image(x + Math.cos(angle) * 14, y + Math.sin(angle) * 14, 'fx_arrow')
+          .setDepth(9)
+          .setTint(i % 2 === 0 ? green : pale)
+          .setRotation(angle)
+          .setScale(0.9);
+        this.tweens.add({
+          targets: arrow,
+          x: x + Math.cos(angle) * 78,
+          y: y + Math.sin(angle) * 78,
+          scale: 1.15,
+          alpha: 0,
+          duration: 320,
+          delay: (i % 4) * 18,
+          ease: 'Quad.easeOut',
+          onComplete: () => arrow.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (role === 'gunslinger') {
+      const gold = 0xffd166;
+      const ember = 0xff9d4d;
+      const cream = 0xfff6d8;
+      const ring = this.add.graphics().setDepth(8).setPosition(x, y);
+      ring.fillStyle(gold, 0.1);
+      ring.fillCircle(0, 0, 44);
+      ring.lineStyle(3, gold, 0.85);
+      ring.strokeCircle(0, 0, 42);
+      ring.lineStyle(2, cream, 0.75);
+      ring.strokeCircle(0, 0, 24);
+      this.tweens.add({
+        targets: ring,
+        scaleX: 1.45,
+        scaleY: 1.45,
+        alpha: 0,
+        duration: 360,
+        ease: 'Cubic.easeOut',
+        onComplete: () => ring.destroy(),
+      });
+      for (let i = 0; i < 8; i++) {
+        const angle = (Math.PI * 2 * i) / 8 + Math.PI / 8;
+        const startX = x + Math.cos(angle) * 74;
+        const startY = y + Math.sin(angle) * 74;
+        const endX = x + Math.cos(angle) * 20;
+        const endY = y + Math.sin(angle) * 20;
+        const muzzle = this.add
+          .image(startX, startY, 'fx_star')
+          .setDepth(9)
+          .setTint(gold)
+          .setScale(0.8)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: muzzle,
+          scale: 1.9,
+          angle: 180,
+          alpha: 0,
+          duration: 190,
+          delay: i * 12,
+          onComplete: () => muzzle.destroy(),
+        });
+        const bullet = this.add
+          .image(startX, startY, 'fx_bullet')
+          .setDepth(10)
+          .setTint(i % 2 === 0 ? gold : ember)
+          .setScale(1.05);
+        this.tweens.add({
+          targets: bullet,
+          x: endX,
+          y: endY,
+          alpha: 0,
+          duration: 190,
+          delay: i * 12,
+          ease: 'Quad.easeIn',
+          onComplete: () => bullet.destroy(),
+        });
+      }
+      this.time.delayedCall(175, () => {
+        const burst = this.add
+          .image(x, y, 'fx_star')
+          .setDepth(10)
+          .setTint(cream)
+          .setScale(0.6)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: burst,
+          scale: 2.6,
+          angle: 180,
+          alpha: 0,
+          duration: 280,
+          ease: 'Quad.easeOut',
+          onComplete: () => burst.destroy(),
+        });
+      });
+      this.cameras.main.shake(100, 0.003);
+      return;
+    }
+
+    if (role === 'summoner') {
+      const cyan = 0xa8e6ff;
+      const gold = 0xffe17a;
+      const pulse = this.add.graphics().setDepth(8).setPosition(x, y);
+      pulse.lineStyle(3, cyan, 0.85);
+      pulse.strokeCircle(0, 0, 42);
+      pulse.lineStyle(1, 0xffffff, 0.7);
+      pulse.strokeCircle(0, 0, 26);
+      this.tweens.add({
+        targets: pulse,
+        scaleX: 1.5,
+        scaleY: 1.5,
+        alpha: 0,
+        duration: 460,
+        ease: 'Cubic.easeOut',
+        onComplete: () => pulse.destroy(),
+      });
+      const orbit = this.add.container(x, y).setDepth(9);
+      const lines = this.add.graphics();
+      lines.lineStyle(1.5, cyan, 0.75);
+      lines.strokeCircle(0, 0, 36);
+      const points = Array.from({ length: 8 }, (_, i) => {
+        const angle = (Math.PI * 2 * i) / 8;
+        const radius = i % 2 === 0 ? 36 : 25;
+        return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+      });
+      lines.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const point = points[(i * 3) % 8]!;
+        if (i === 0) lines.moveTo(point.x, point.y);
+        else lines.lineTo(point.x, point.y);
+      }
+      lines.closePath();
+      lines.strokePath();
+      orbit.add(lines);
+      for (let i = 0; i < 8; i++) {
+        const point = points[i]!;
+        const star = this.add
+          .image(point.x, point.y, 'fx_star')
+          .setTint(i % 2 === 0 ? cyan : gold)
+          .setScale(i % 2 === 0 ? 0.85 : 0.65)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        orbit.add(star);
+      }
+      this.tweens.add({
+        targets: orbit,
+        angle: 180,
+        scaleX: 1.35,
+        scaleY: 1.35,
+        alpha: 0,
+        duration: 520,
+        ease: 'Cubic.easeOut',
+        onComplete: () => orbit.destroy(true),
+      });
+      return;
+    }
+
+    // Reserva para el Aspirante o roles desconocidos.
+    const ring = this.add.graphics().setDepth(9).setPosition(x, y);
     ring.lineStyle(5, 0xffc24a, 0.95);
-    ring.strokeCircle(x, y, 40);
+    ring.strokeCircle(0, 0, 40);
     ring.lineStyle(2, 0xffffff, 0.85);
-    ring.strokeCircle(x, y, 26);
+    ring.strokeCircle(0, 0, 26);
     this.tweens.add({
       targets: ring,
       scaleX: 1.5,
@@ -2140,16 +2694,21 @@ export class WorldScene extends Phaser.Scene {
     this.cameras.main.shake(120, 0.004);
   }
 
-  private showHit(hit: AttackHit): void {
+  private showHit(hit: AttackHit, poison = false): void {
     const view = this.wildViews.get(hit.spawnId);
     if (!view) return;
     const x = view.container.x;
     const y = view.container.y;
     view.sprite.setTintFill(0xffffff);
     this.time.delayedCall(80, () => {
-      if (view.sprite.active) view.sprite.clearTint();
+      if (view.sprite.active) this.refreshWildTint(view);
     });
-    this.floatText(x, y - 25, `-${hit.damage}`, hit.defeated ? '#ffe17a' : '#fff6dc');
+    this.floatText(
+      x,
+      y - 25,
+      poison ? `☠ -${hit.damage}` : hit.crit ? `-${hit.damage} ¡CRÍT!` : `-${hit.damage}`,
+      poison ? '#a8f08a' : hit.crit ? '#ffd166' : hit.defeated ? '#ffe17a' : '#fff6dc',
+    );
   }
 
   private handlePlayerAttacked(payload: AttackPayload): void {
@@ -2164,7 +2723,7 @@ export class WorldScene extends Phaser.Scene {
           remote.sprite.stop();
           remote.sprite.setFrame(baseFrame(payload.dir));
         }
-        if (payload.secondary) this.playSecondaryAttackEffect(payload.playerId);
+        if (payload.secondary) this.playSecondaryAttackEffect(payload.playerId, remote.role);
         else this.playAttackEffect(payload.playerId, payload.weapon, payload.dir, remote.x, remote.y);
       }
     }
@@ -2230,7 +2789,9 @@ export class WorldScene extends Phaser.Scene {
   private handlePlayerHurt(payload: HurtPayload): void {
     const actor = this.actorPosition(payload.playerId);
     if (!actor) return;
-    if (payload.damage > 0) {
+    if (payload.evaded) {
+      this.floatText(actor.x, actor.y - 28, '¡Esquivado!', '#c9f4ff');
+    } else if (payload.damage > 0) {
       this.floatText(actor.x, actor.y - 28, `-${payload.damage}`, '#ff8a7a');
     } else if (payload.absorbed > 0) {
       this.floatText(actor.x, actor.y - 28, `Bloqueado ${payload.absorbed}`, '#8fdcff');
@@ -2306,6 +2867,44 @@ export class WorldScene extends Phaser.Scene {
     }
   }
 
+  /** Dibuja un relámpago quebrado entre dos puntos. */
+  private drawLightningBolt(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: number,
+    core: number,
+  ): void {
+    const bolt = this.add.graphics().setDepth(9);
+    const segments = 8;
+    const points: Array<{ x: number; y: number }> = [{ x: x1, y: y1 }];
+    for (let i = 1; i < segments; i++) {
+      const t = i / segments;
+      points.push({
+        x: x1 + (x2 - x1) * t + (i % 2 === 0 ? -1 : 1) * (8 + Math.random() * 12),
+        y: y1 + (y2 - y1) * t + (i % 2 === 0 ? 1 : -1) * (6 + Math.random() * 10),
+      });
+    }
+    points.push({ x: x2, y: y2 });
+    bolt.lineStyle(8, color, 0.35);
+    bolt.beginPath();
+    points.forEach((point, index) => (index === 0 ? bolt.moveTo(point.x, point.y) : bolt.lineTo(point.x, point.y)));
+    bolt.strokePath();
+    bolt.lineStyle(3, core, 0.95);
+    bolt.beginPath();
+    points.forEach((point, index) => (index === 0 ? bolt.moveTo(point.x, point.y) : bolt.lineTo(point.x, point.y)));
+    bolt.strokePath();
+    this.tweens.add({ targets: bolt, alpha: 0, duration: 420, ease: 'Quad.easeOut', onComplete: () => bolt.destroy() });
+    const burst = this.add
+      .image(x2, y2, 'fx_star')
+      .setDepth(10)
+      .setTint(color)
+      .setScale(1.1)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({ targets: burst, scale: 2.2, angle: 180, alpha: 0, duration: 320, onComplete: () => burst.destroy() });
+  }
+
   private playSpecialFx(
     actorX: number,
     actorY: number,
@@ -2315,19 +2914,34 @@ export class WorldScene extends Phaser.Scene {
     pattern: SpecialAttackPattern,
     color: number,
     firstTarget?: { x: number; y: number },
+    targets: Array<{ x: number; y: number }> = [],
   ): void {
     const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
     const dy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
+    const angle0 = Math.atan2(dy, dx);
+    const startX = bodyX + dx * 8;
+    const startY = bodyY + dy * 5;
 
-    if (pattern === 'around1' || pattern === 'around2' || pattern === 'around3') {
+    if (pattern === 'around1' || pattern === 'around2' || pattern === 'around3' || pattern === 'halo') {
       const radius = pattern === 'around1' ? 15 : pattern === 'around2' ? 28 : 44;
       const ring = this.add.graphics().setDepth(9);
       ring.lineStyle(4, color, 0.95);
       ring.strokeCircle(actorX, actorY - 10, radius);
       ring.lineStyle(2, 0xffffff, 0.8);
       ring.strokeCircle(actorX, actorY - 10, radius * 0.62);
+      if (pattern === 'halo') {
+        ring.lineStyle(2, color, 0.7);
+        for (let i = 0; i < 8; i++) {
+          const angle = (Math.PI * 2 * i) / 8;
+          ring.beginPath();
+          ring.moveTo(actorX + Math.cos(angle) * radius * 0.72, actorY - 10 + Math.sin(angle) * radius * 0.72);
+          ring.lineTo(actorX + Math.cos(angle) * radius * 1.08, actorY - 10 + Math.sin(angle) * radius * 1.08);
+          ring.strokePath();
+        }
+      }
       this.tweens.add({
         targets: ring,
+        angle: pattern === 'halo' ? 45 : 0,
         alpha: 0,
         scaleX: 1.25,
         scaleY: 1.25,
@@ -2356,6 +2970,64 @@ export class WorldScene extends Phaser.Scene {
         scaleY: 1.15,
         duration: 210,
         onComplete: () => g.destroy(),
+      });
+      return;
+    }
+
+    if (pattern === 'bomb') {
+      const endX = firstTarget ? firstTarget.x : bodyX + dx * 16 * 8;
+      const endY = firstTarget ? firstTarget.y - 9 : bodyY + dy * 16 * 8;
+      const shot = this.add
+        .image(startX, startY, 'fx_arrow')
+        .setDepth(9)
+        .setTint(0xffb347)
+        .setScale(1.25)
+        .setRotation(Math.atan2(endY - startY, endX - startX));
+      this.tweens.add({
+        targets: shot,
+        x: endX,
+        y: endY,
+        duration: 210,
+        ease: 'Quad.easeIn',
+        onComplete: () => {
+          shot.destroy();
+          const blast = this.add.graphics().setDepth(9);
+          blast.fillStyle(0xffb347, 0.22);
+          blast.fillCircle(endX, endY, 32);
+          blast.lineStyle(5, 0xffd166, 0.95);
+          blast.strokeCircle(endX, endY, 32);
+          blast.lineStyle(2, 0xffffff, 0.85);
+          blast.strokeCircle(endX, endY, 18);
+          this.tweens.add({
+            targets: blast,
+            scaleX: 1.35,
+            scaleY: 1.35,
+            alpha: 0,
+            duration: 340,
+            ease: 'Cubic.easeOut',
+            onComplete: () => blast.destroy(),
+          });
+          for (let i = 0; i < 12; i++) {
+            const angle = (Math.PI * 2 * i) / 12;
+            const spark = this.add
+              .image(endX, endY, 'fx_star')
+              .setDepth(10)
+              .setTint(i % 2 === 0 ? 0xffd166 : 0xff7a1a)
+              .setScale(0.9)
+              .setBlendMode(Phaser.BlendModes.ADD);
+            this.tweens.add({
+              targets: spark,
+              x: endX + Math.cos(angle) * 48,
+              y: endY + Math.sin(angle) * 48,
+              angle: 200,
+              alpha: 0,
+              duration: 420,
+              ease: 'Quad.easeOut',
+              onComplete: () => spark.destroy(),
+            });
+          }
+          this.cameras.main.shake(140, 0.005);
+        },
       });
       return;
     }
@@ -2409,6 +3081,283 @@ export class WorldScene extends Phaser.Scene {
       return;
     }
 
+    if (pattern === 'cross') {
+      const g = this.add.graphics().setDepth(9);
+      g.lineStyle(5, color, 0.85);
+      for (const [ox, oy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        g.beginPath();
+        g.moveTo(actorX, actorY - 10);
+        g.lineTo(actorX + ox * 48, actorY - 10 + oy * 48);
+        g.strokePath();
+      }
+      g.lineStyle(2, 0xffffff, 0.9);
+      for (const [ox, oy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        g.beginPath();
+        g.moveTo(actorX, actorY - 10);
+        g.lineTo(actorX + ox * 44, actorY - 10 + oy * 44);
+        g.strokePath();
+      }
+      this.tweens.add({ targets: g, alpha: 0, scaleX: 1.15, scaleY: 1.15, duration: 360, onComplete: () => g.destroy() });
+      for (const [ox, oy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const star = this.add
+          .image(actorX + ox * 48, actorY - 10 + oy * 48, 'fx_star')
+          .setDepth(9)
+          .setTint(color)
+          .setScale(1.2)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({ targets: star, angle: 180, alpha: 0, scale: 2, duration: 380, onComplete: () => star.destroy() });
+      }
+      return;
+    }
+
+    if (pattern === 'nova' || pattern === 'supernova') {
+      const radius = pattern === 'supernova' ? 80 : 64;
+      const ring = this.add.graphics().setDepth(9);
+      ring.fillStyle(color, 0.12);
+      ring.fillCircle(actorX, actorY - 10, radius);
+      ring.lineStyle(5, color, 0.95);
+      ring.strokeCircle(actorX, actorY - 10, radius);
+      ring.lineStyle(2, 0xffffff, 0.8);
+      ring.strokeCircle(actorX, actorY - 10, radius * 0.55);
+      this.tweens.add({ targets: ring, alpha: 0, scaleX: 1.2, scaleY: 1.2, duration: 420, ease: 'Quad.easeOut', onComplete: () => ring.destroy() });
+      const count = pattern === 'supernova' ? 14 : 10;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count;
+        const star = this.add
+          .image(actorX, actorY - 10, 'fx_star')
+          .setDepth(9)
+          .setTint(i % 2 === 0 ? color : 0xffffff)
+          .setScale(0.9)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: star,
+          x: actorX + Math.cos(angle) * radius,
+          y: actorY - 10 + Math.sin(angle) * radius,
+          angle: 200,
+          alpha: 0,
+          duration: 400,
+          ease: 'Quad.easeOut',
+          onComplete: () => star.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (pattern === 'smite') {
+      const tx = firstTarget ? firstTarget.x : startX + dx * 80;
+      const ty = firstTarget ? firstTarget.y - 9 : startY + dy * 80;
+      const pillar = this.add.graphics().setDepth(9);
+      pillar.lineStyle(8, color, 0.4);
+      pillar.lineBetween(tx, ty - 170, tx, ty);
+      pillar.lineStyle(3, 0xffffff, 0.95);
+      pillar.lineBetween(tx, ty - 170, tx, ty);
+      this.tweens.add({ targets: pillar, alpha: 0, duration: 360, onComplete: () => pillar.destroy() });
+      const burst = this.add.image(tx, ty, 'fx_star').setDepth(10).setTint(color).setScale(1.5).setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({ targets: burst, scale: 3, angle: 180, alpha: 0, duration: 360, onComplete: () => burst.destroy() });
+      return;
+    }
+
+    if (pattern === 'arc3' || pattern === 'blades') {
+      const radius = pattern === 'arc3' ? 32 : 46;
+      const half = pattern === 'arc3' ? 1.25 : 1.45;
+      const layers = pattern === 'blades' ? 3 : 1;
+      for (let layer = 0; layer < layers; layer++) {
+        const g = this.add.graphics().setDepth(9);
+        const r = radius - layer * 10;
+        g.lineStyle(4 - layer, layer === 0 ? 0xffffff : color, 0.95 - layer * 0.15);
+        g.beginPath();
+        g.arc(bodyX + dx * 6, bodyY + dy * 4, r, angle0 - half + layer * 0.12, angle0 + half - layer * 0.12, false);
+        g.strokePath();
+        this.tweens.add({
+          targets: g,
+          alpha: 0,
+          scaleX: 1.2,
+          scaleY: 1.2,
+          duration: 220 + layer * 40,
+          delay: layer * 35,
+          onComplete: () => g.destroy(),
+        });
+      }
+      for (let i = 0; i < (pattern === 'blades' ? 6 : 3); i++) {
+        const offset = (i - ((pattern === 'blades' ? 6 : 3) - 1) / 2) * 0.32;
+        const angle = angle0 + offset;
+        const star = this.add.image(bodyX + dx * 6, bodyY + dy * 4, 'fx_star').setDepth(9).setTint(color).setScale(0.9);
+        this.tweens.add({
+          targets: star,
+          x: bodyX + Math.cos(angle) * radius * 1.15,
+          y: bodyY + Math.sin(angle) * radius * 1.15,
+          angle: 260,
+          alpha: 0,
+          duration: 250,
+          onComplete: () => star.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (pattern === 'volley') {
+      for (const side of [-1, 0, 1]) {
+        const sx = startX + (dir === 'up' || dir === 'down' ? side * 16 : 0);
+        const sy = startY + (dir === 'left' || dir === 'right' ? side * 16 : 0);
+        const ex = sx + dx * 16 * 8;
+        const ey = sy + dy * 16 * 8;
+        const arrow = this.add
+          .image(sx, sy, 'fx_arrow')
+          .setDepth(9)
+          .setTint(color)
+          .setRotation(angle0)
+          .setScale(1.15);
+        this.tweens.add({ targets: arrow, x: ex, y: ey, alpha: 0.35, duration: 380, ease: 'Quad.easeOut', onComplete: () => arrow.destroy() });
+      }
+      return;
+    }
+
+    if (pattern === 'ricochet') {
+      const first = targets[0] ?? firstTarget ?? { x: startX + dx * 16 * 4, y: startY + dy * 16 * 4 };
+      const tx = first.x;
+      const ty = first.y - 9;
+      const shot = this.add.image(startX, startY, 'fx_bullet').setDepth(9).setTint(color).setScale(1.25);
+      this.tweens.add({
+        targets: shot,
+        x: tx,
+        y: ty,
+        duration: 150,
+        ease: 'Quad.easeIn',
+        onComplete: () => {
+          shot.destroy();
+          const second = targets[1];
+          if (second) {
+            const bx = second.x;
+            const by = second.y - 9;
+            const bounce = this.add.graphics().setDepth(9);
+            bounce.lineStyle(4, color, 0.8);
+            bounce.lineBetween(tx, ty, bx, by);
+            bounce.lineStyle(2, 0xffffff, 0.95);
+            bounce.lineBetween(tx, ty, bx, by);
+            this.tweens.add({ targets: bounce, alpha: 0, duration: 240, onComplete: () => bounce.destroy() });
+            const spark = this.add.image(bx, by, 'fx_star').setDepth(9).setTint(color).setScale(1.2);
+            this.tweens.add({ targets: spark, scale: 2, angle: 180, alpha: 0, duration: 240, onComplete: () => spark.destroy() });
+          }
+          const ring = this.add.graphics().setDepth(9);
+          ring.lineStyle(3, color, 0.9);
+          ring.strokeCircle(tx, ty, 10);
+          this.tweens.add({ targets: ring, alpha: 0, scaleX: 1.6, scaleY: 1.6, duration: 200, onComplete: () => ring.destroy() });
+        },
+      });
+      return;
+    }
+
+    if (pattern === 'blast') {
+      const first = targets[0] ?? firstTarget;
+      const tx = first ? first.x : startX + dx * 16 * 4;
+      const ty = first ? first.y - 9 : startY + dy * 16 * 4;
+      const shot = this.add.image(startX, startY, 'fx_bullet').setDepth(9).setTint(color).setScale(1.3);
+      this.tweens.add({
+        targets: shot,
+        x: tx,
+        y: ty,
+        duration: 170,
+        ease: 'Quad.easeIn',
+        onComplete: () => {
+          shot.destroy();
+          const ring = this.add.graphics().setDepth(9);
+          ring.fillStyle(color, 0.22);
+          ring.fillCircle(tx, ty, 32);
+          ring.lineStyle(5, color, 0.95);
+          ring.strokeCircle(tx, ty, 32);
+          ring.lineStyle(2, 0xffffff, 0.85);
+          ring.strokeCircle(tx, ty, 18);
+          this.tweens.add({ targets: ring, alpha: 0, scaleX: 1.35, scaleY: 1.35, duration: 320, ease: 'Quad.easeOut', onComplete: () => ring.destroy() });
+        },
+      });
+      return;
+    }
+
+    if (pattern === 'chain') {
+      const points: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
+      if (targets.length > 0) {
+        for (const target of targets) points.push({ x: target.x, y: target.y - 9 });
+      } else {
+        const base = firstTarget ?? { x: startX + dx * 80, y: startY + dy * 80 };
+        points.push({ x: base.x, y: base.y - 9 });
+        for (let i = 1; i < 4; i++) {
+          points.push({
+            x: base.x + (Math.random() - 0.5) * 90,
+            y: base.y - 9 + (Math.random() - 0.5) * 90,
+          });
+        }
+      }
+      const bolt = this.add.graphics().setDepth(10);
+      const draw = (): void => {
+        bolt.clear();
+        for (let i = 0; i < points.length - 1; i++) {
+          const a = points[i]!;
+          const b = points[i + 1]!;
+          const midX = (a.x + b.x) / 2 + (Math.random() - 0.5) * 18;
+          const midY = (a.y + b.y) / 2 + (Math.random() - 0.5) * 18;
+          bolt.lineStyle(7, color, 0.35);
+          bolt.beginPath();
+          bolt.moveTo(a.x, a.y);
+          bolt.lineTo(midX, midY);
+          bolt.lineTo(b.x, b.y);
+          bolt.strokePath();
+          bolt.lineStyle(2, 0xffffff, 0.95);
+          bolt.beginPath();
+          bolt.moveTo(a.x, a.y);
+          bolt.lineTo(midX, midY);
+          bolt.lineTo(b.x, b.y);
+          bolt.strokePath();
+        }
+      };
+      draw();
+      const redraw = this.time.addEvent({ delay: 55, repeat: 4, callback: draw });
+      this.time.delayedCall(redraw.delay * 5, () => {
+        redraw.remove(false);
+        this.tweens.add({ targets: bolt, alpha: 0, duration: 220, onComplete: () => bolt.destroy() });
+      });
+      for (const point of points.slice(1)) {
+        const burst = this.add.image(point.x, point.y, 'fx_star').setDepth(10).setTint(color).setScale(1.1);
+        this.tweens.add({ targets: burst, scale: 0, angle: 180, duration: 280, onComplete: () => burst.destroy() });
+      }
+      return;
+    }
+
+    if (pattern === 'barrage') {
+      const total = 7;
+      for (let i = 0; i < total; i++) {
+        const offset = (i - (total - 1) / 2) * 0.16;
+        const angle = angle0 + offset;
+        const bullet = this.add.image(startX, startY, 'fx_bullet').setDepth(9).setTint(color).setScale(0.95);
+        this.tweens.add({
+          targets: bullet,
+          x: startX + Math.cos(angle) * 16 * 6,
+          y: startY + Math.sin(angle) * 16 * 6,
+          angle: 180,
+          alpha: 0.15,
+          duration: 340,
+          delay: i * 22,
+          ease: 'Quad.easeOut',
+          onComplete: () => bullet.destroy(),
+        });
+      }
+      return;
+    }
+
     // cone4: abanico de tres estrellas.
     const spread = [-0.42, 0, 0.42];
     for (const angle of spread) {
@@ -2430,6 +3379,10 @@ export class WorldScene extends Phaser.Scene {
 
   /** Animaciones de habilidades activas: buffs, escudo, curación y ataques especiales. */
   private handleAbilityCast(payload: AbilityCastPayload): void {
+    if (payload.kind === 'poison') {
+      for (const hit of payload.hits ?? []) this.showHit(hit, true);
+      return;
+    }
     const actor = this.actorPosition(payload.playerId);
     if (!actor) return;
     const bodyX = actor.x;
@@ -2454,8 +3407,12 @@ export class WorldScene extends Phaser.Scene {
 
     if (payload.kind === 'special_attack') {
       const dir = payload.dir ?? 'down';
-      const firstView = payload.hits?.[0] ? this.wildViews.get(payload.hits[0].spawnId) : undefined;
-      const firstTarget = firstView ? { x: firstView.container.x, y: firstView.container.y } : undefined;
+      const hitTargets: Array<{ x: number; y: number }> = [];
+      for (const hit of payload.hits ?? []) {
+        const view = this.wildViews.get(hit.spawnId);
+        if (view) hitTargets.push({ x: view.container.x, y: view.container.y });
+      }
+      const firstTarget = hitTargets[0];
       this.playAttackFlourish(actor.x, actor.y - 10, color, payload.pattern ?? 'front1');
       const signature = this.playSkillSignatureFx(
         payload.skillId ?? '',
@@ -2471,11 +3428,30 @@ export class WorldScene extends Phaser.Scene {
       if (signature) {
         // Animación propia del ataque; el resaltado de impactos sigue abajo.
       } else if (payload.skillId === 'ataque-multiple') {
-        this.playSecondaryAttackEffect(payload.playerId);
+        this.playSecondaryAttackEffect(payload.playerId, this.playerRole(payload.playerId), {
+          dir,
+          hits: payload.hits,
+        });
       } else {
-        this.playSpecialFx(actor.x, actor.y, bodyX, bodyY, dir, payload.pattern ?? 'front1', color, firstTarget);
+        this.playSpecialFx(
+          actor.x,
+          actor.y,
+          bodyX,
+          bodyY,
+          dir,
+          payload.pattern ?? 'front1',
+          color,
+          firstTarget,
+          hitTargets,
+        );
       }
-      const delay = payload.pattern === 'splash_line' ? 180 : 110;
+      const delay =
+        payload.pattern === 'splash_line' ||
+        payload.pattern === 'blast' ||
+        payload.pattern === 'chain' ||
+        payload.pattern === 'bomb'
+          ? 180
+          : 110;
       this.time.delayedCall(delay, () => {
         for (const hit of payload.hits ?? []) this.showHit(hit);
       });
@@ -2493,8 +3469,50 @@ export class WorldScene extends Phaser.Scene {
       this.playHealAuraFx(bodyX, bodyY, color);
       this.floatText(actor.x, actor.y - 30, `+${payload.heal} HP/s`, '#8ef08a');
     }
-    if (payload.haste && !payload.shield && !payload.damageBuff) {
+    if (payload.kind === 'attack_speed') {
+      this.playHasteFx(bodyX, bodyY, color);
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% vel. ataque`, '#c6a7ff');
+    } else if (payload.kind === 'evasion') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playHasteFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% esquiva`, '#8fdcff');
+    } else if (payload.kind === 'crit_chance') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playDamageAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% crítico`, '#ff8a5a');
+    } else if (payload.kind === 'crit_damage') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playDamageAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% daño crítico`, '#ffd166');
+    } else if (payload.kind === 'spell_power') {
+      this.playDamageAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `Poder mágico ×${(payload.effectValue ?? 1).toFixed(2)}`, '#ff9d4d');
+    } else if (payload.kind === 'spell_crit') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playDamageAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% crít. mágico`, '#7fe3ff');
+    } else if (payload.kind === 'thorns') {
+      if (!payload.hits?.length) {
+        const pct = Math.round((payload.effectValue ?? 0) * 100);
+        if (container) this.playShieldFx(container, payload.durationMs ?? 2000);
+        this.floatText(actor.x, actor.y - 30, `Refleja ${pct}%`, '#b98cff');
+      }
+    } else if (payload.kind === 'lifesteal') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playHealAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% robo de vida`, '#ff8a5a');
+    } else if (payload.kind === 'healing_received') {
+      const pct = Math.round((payload.effectValue ?? 0) * 100);
+      this.playHealAuraFx(bodyX, bodyY, color);
+      this.floatText(actor.x, actor.y - 30, `+${pct}% curación recibida`, '#b8ecff');
+    } else if (payload.haste && !payload.shield && !payload.damageBuff) {
       this.floatText(actor.x, actor.y - 30, '¡Velocidad!', '#9ff3ff');
+    }
+    if (payload.hits?.length) {
+      this.time.delayedCall(90, () => {
+        for (const hit of payload.hits ?? []) this.showHit(hit);
+      });
     }
   }
 

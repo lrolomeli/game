@@ -7,21 +7,24 @@ import {
   MAPS,
   MAX_PLAYER_LEVEL,
   MAX_POTIONS,
+  MAX_MANA_POTIONS,
   MAX_RETURN_MAPS,
   MAX_REVIVE_ITEMS,
   POTION_PACKS,
+  MANA_POTION_PACKS,
   RETURN_MAP_PACKS,
   REVIVE_ITEM_PACKS,
   MAX_TEAM_SIZE,
   MAX_WEAPON_LEVEL,
-  MANA_UNLIMITED,
   attackSkillDamageMultiplier,
+  manaPotionRestoreAmount,
   potionDropChance,
   potionHealAmount,
   ROLES,
   SPECIES,
   SPECIES_LIST,
   STARTER_LEVEL,
+  roleMaxMana,
   roleWeapon,
   WEAPON_UPGRADES,
   WEAPONS,
@@ -82,13 +85,16 @@ import {
   type SummonSnapshot,
   type WorldPortalSnapshot,
   nextChaseStep,
+  offsetTile,
   parseClientMessage,
   passiveTotals,
   progressCombatQuests,
   rollWeaponDamage,
   serializeServerMessage,
   skillCooldownWithPassives,
+  skillDisplayName,
   skillManaCost,
+  SECONDARY_ATTACK_MAX_TARGETS,
   roleThreatMultiplier,
   skillsForRole,
   specialAttackTargets,
@@ -201,6 +207,16 @@ interface WildEntity {
   nextPulseAt?: number;
   bossDef?: DungeonBossDef;
   nextSummonAt?: number;
+  /** Congelación: mientras dure no se mueve, no ataca ni usa habilidades. */
+  frozen?: boolean;
+  frozenUntil?: number;
+  /** Veneno: pierde vida cada segundo durante `poisonUntil`. */
+  poisoned?: boolean;
+  poisonUntil?: number;
+  poisonNextTickAt?: number;
+  poisonDamage?: number;
+  poisonSourceId?: string;
+  poisonSkillId?: string;
 }
 
 interface SummonEntity {
@@ -418,6 +434,8 @@ function toWildSpawn(wild: WildEntity): WildSpawn {
     aggro: wild.aggro,
     dir: wild.dir,
     ...(wild.isBoss ? { boss: true, scale: 3.8 } : {}),
+    ...(wild.frozen ? { frozen: true } : {}),
+    ...(wild.poisoned ? { poisoned: true } : {}),
   };
 }
 
@@ -681,6 +699,9 @@ export class GameServer {
         case 'potion:use':
           this.handleUsePotion(session);
           break;
+        case 'mana-potion:use':
+          this.handleUseManaPotion(session);
+          break;
         case 'return:useMap':
           this.handleUseReturnMap(session);
           break;
@@ -695,6 +716,9 @@ export class GameServer {
           break;
         case 'shop:buyPotions':
           this.handleBuyPotions(session, message.quantity);
+          break;
+        case 'shop:buyManaPotions':
+          this.handleBuyManaPotions(session, message.quantity);
           break;
         case 'shop:buyMaps':
           this.handleBuyMaps(session, message.quantity);
@@ -755,6 +779,9 @@ export class GameServer {
           break;
         case 'admin:heal':
           this.handleAdminHeal(session);
+          break;
+        case 'admin:mana':
+          this.handleAdminMana(session);
           break;
         case 'admin:resources':
           this.handleAdminResources(session);
@@ -831,6 +858,8 @@ export class GameServer {
     profile.skillPoints = Math.max(0, target - spentSkillPoints(profile.skills));
     profile.maxHp = maxHpWithSkills(profile);
     profile.hp = profile.maxHp;
+    profile.maxMana = roleMaxMana(profile.role, profile.level);
+    profile.mana = profile.maxMana;
     this.commitProfile(session);
     this.sendProfile(session);
     if (profile.adminGodMode) profile.adminGodMode = true;
@@ -853,6 +882,8 @@ export class GameServer {
     profile.skillPoints = Math.max(0, profile.level);
     profile.maxHp = maxHpWithSkills(profile);
     profile.hp = profile.maxHp;
+    profile.maxMana = roleMaxMana(role, profile.level);
+    profile.mana = profile.maxMana;
     session.cooldowns.clear();
     session.skillReadyAt.clear();
     this.clearEffects(session);
@@ -941,11 +972,21 @@ export class GameServer {
     const profile = this.requireAdmin(session);
     if (!profile) return;
     profile.hp = profile.maxHp;
-    if (profile.maxMana < MANA_UNLIMITED) profile.mana = profile.maxMana;
+    profile.mana = profile.maxMana;
     this.commitProfile(session);
     this.sendProfile(session);
     this.pushPartyForPlayer(profile.id);
-    this.sendNotice(session, 'Vida restaurada al máximo.', 'good');
+    this.sendNotice(session, 'Vida y maná restaurados al máximo.', 'good');
+  }
+
+  private handleAdminMana(session: Session): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    profile.mana = profile.maxMana;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(session, `Maná restaurado al máximo (${profile.mana}/${profile.maxMana}).`, 'good');
   }
 
   private handleAdminResources(session: Session): void {
@@ -955,10 +996,15 @@ export class GameServer {
     profile.essences += 500;
     profile.animabolas += 99;
     profile.potions = Math.min(MAX_POTIONS, (profile.potions ?? 0) + 99);
+    profile.manaPotions = Math.min(MAX_MANA_POTIONS, (profile.manaPotions ?? 0) + 99);
     profile.returnMaps = Math.min(MAX_RETURN_MAPS, (profile.returnMaps ?? 0) + 19);
     this.commitProfile(session);
     this.sendProfile(session);
-    this.sendNotice(session, 'Administrador: recursos añadidos (+50000 monedas, +500 esencias, +99 animabolas, +99 pociones, +19 mapas).', 'good');
+    this.sendNotice(
+      session,
+      'Administrador: recursos añadidos (+50000 monedas, +500 esencias, +99 animabolas, +99 pociones, +99 pociones de maná, +19 mapas).',
+      'good',
+    );
   }
 
   /* ---------------------------------- Utilidades ---------------------------------- */
@@ -1971,6 +2017,7 @@ export class GameServer {
   ): void {
     const profile = session.profile!;
     this.removeSummonsOfOwner(room, profile.id, 'replaced');
+    const effectivePower = power * (1 + passiveTotals(profile).summonPower);
     const map = getMap(room.mapId);
     const chosen = profile.team
       .filter((c) => !c.fallen)
@@ -2010,7 +2057,7 @@ export class GameServer {
       const creature = chosen[i]!;
       const summonLevel = Math.max(profile.level, creature.level);
       const spot = spots[i] ?? spots[spots.length - 1] ?? { x: profile.x, y: profile.y };
-      const maxHp = Math.round((20 + summonLevel * 4) * power);
+      const maxHp = Math.round((20 + summonLevel * 4) * effectivePower);
       const summon: SummonEntity = {
         id: randomUUID(),
         creatureId: creature.id,
@@ -2026,7 +2073,7 @@ export class GameServer {
         expiresAt: now + durationMs,
         nextMoveAt: now + 320 + i * 60,
         nextAttackAt: now + 900 + i * 80,
-        power,
+        power: effectivePower,
       };
       room.summons.set(summon.id, summon);
       const snapshot: SummonSnapshot = {
@@ -2118,6 +2165,7 @@ export class GameServer {
           1,
           Math.round((levelPart + weaponPart * 0.75) * summon.power * (0.95 + 0.1 * this.options.rng())),
         );
+        const dealt = Math.min(target.hp, damage);
         target.hp = Math.max(0, target.hp - damage);
         target.aggro = true;
         target.targetId = owner.id;
@@ -2130,6 +2178,7 @@ export class GameServer {
           ownerId: summon.ownerId,
           hits: [hit],
         });
+        this.applyLifesteal(ownerSession, room, dealt, now);
         if (target.hp <= 0) {
           this.onDungeonWildDefeated(room, target);
           const notices: string[] = [];
@@ -2201,6 +2250,71 @@ export class GameServer {
     const created: ActiveEffectState = { id: randomUUID(), ...effect };
     session.effects.push(created);
     return created;
+  }
+
+  /** Valor del efecto activo de un tipo (el mayor si hubiera varios), 0 si no está activo. */
+  private activeEffectMax(session: Session, kind: ActiveEffectKind, now: number): number {
+    let best = 0;
+    for (const effect of session.effects) {
+      if (effect.kind === kind && effect.expiresAt > now) best = Math.max(best, effect.value);
+    }
+    return best;
+  }
+
+  /** Multiplicador de velocidad de ataque: pasiva + efecto temporal `attack_speed`. */
+  private attackSpeedMultiplier(session: Session, profile: PlayerProfile, now: number): number {
+    const bonus = passiveTotals(profile).attackSpeed + this.activeEffectMax(session, 'attack_speed', now);
+    return Math.max(0.2, Math.min(3, 1 + bonus));
+  }
+
+  /** Multiplicador de curación recibida: pasiva + efecto temporal `healing_received`. */
+  private healingReceivedMultiplier(session: Session, profile: PlayerProfile, now: number): number {
+    return 1 + passiveTotals(profile).healingReceived + this.activeEffectMax(session, 'healing_received', now);
+  }
+
+  /** Tirada de crítico para un ataque (arma o habilidad). */
+  private rollCritical(
+    session: Session,
+    profile: PlayerProfile,
+    now: number,
+    isSkill: boolean,
+  ): { crit: boolean; mult: number } {
+    const chance =
+      0.05 +
+      this.activeEffectMax(session, 'crit_chance', now) +
+      (isSkill ? this.activeEffectMax(session, 'spell_crit', now) : 0);
+    const crit = this.options.rng() < Math.min(0.95, chance);
+    if (!crit) return { crit: false, mult: 1 };
+    const mult =
+      1.5 + passiveTotals(profile).critDamage + this.activeEffectMax(session, 'crit_damage', now);
+    return { crit: true, mult: Math.max(1, mult) };
+  }
+
+  /** Robo de vida: cura al atacante un % del daño real infligido (pasiva + efecto activo). */
+  private applyLifesteal(session: Session, room: Room, damageDealt: number, now: number): void {
+    if (damageDealt <= 0) return;
+    const profile = session.profile;
+    if (!profile || profile.downed || profile.hp <= 0) return;
+    const totals = passiveTotals(profile);
+    const pct = Math.min(
+      0.6,
+      totals.lifesteal + this.activeEffectMax(session, 'lifesteal', now),
+    );
+    if (pct <= 0 || profile.hp >= profile.maxHp) return;
+    const healed = Math.min(profile.maxHp - profile.hp, Math.max(1, Math.round(damageDealt * pct)));
+    if (healed <= 0) return;
+    profile.hp += healed;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.broadcast(room, {
+      type: 'ability:cast',
+      playerId: profile.id,
+      skillId: 'lifesteal',
+      heal: healed,
+      tick: true,
+      color: '#ff8a5a',
+    });
+    this.pushPartyForPlayer(profile.id);
   }
 
   /** Envía al dueño sus efectos activos y enfriamientos con tiempos relativos. */
@@ -2782,10 +2896,11 @@ export class GameServer {
         maxHp: 40,
         animabolas: 12,
         potions: 5,
+        manaPotions: 3,
         returnMaps: 2,
         reviveItems: 1,
-        mana: MANA_UNLIMITED,
-        maxMana: MANA_UNLIMITED,
+        mana: roleMaxMana('warrior', 1),
+        maxMana: roleMaxMana('warrior', 1),
         admin: this.isAdminName(name),
         adminGodMode: false,
         money: 0,
@@ -2865,18 +2980,41 @@ export class GameServer {
     profile.xp = Math.max(0, Math.floor(profile.xp || 0));
     profile.animabolas = Math.max(0, Math.floor(profile.animabolas ?? 0));
     profile.potions = Math.max(0, Math.min(MAX_POTIONS, Math.floor(profile.potions ?? 0)));
+    profile.manaPotions = Math.max(0, Math.min(MAX_MANA_POTIONS, Math.floor(profile.manaPotions ?? 0)));
     profile.returnMaps = Math.max(0, Math.min(MAX_RETURN_MAPS, Math.floor(profile.returnMaps ?? 0)));
-    profile.maxMana = Math.max(1, Math.floor(profile.maxMana ?? MANA_UNLIMITED));
-    profile.mana = Math.max(0, Math.min(profile.maxMana, Math.floor(profile.mana ?? profile.maxMana)));
     profile.reviveItems = Math.max(0, Math.min(MAX_REVIVE_ITEMS, Math.floor(profile.reviveItems ?? 0)));
     profile.money = Math.max(0, Math.floor(profile.money || 0));
     profile.essences = Math.max(0, Math.floor(profile.essences || 0));
     profile.weaponLevel = Math.max(1, Math.min(MAX_WEAPON_LEVEL, Math.floor(profile.weaponLevel || 1)));
     if (!isGender(profile.gender)) profile.gender = 'male';
     if (!isValidAppearance(profile.appearance)) profile.appearance = 0;
-    if (!isWeaponId(profile.weapon)) profile.weapon = 'basic';
     if (!isRoleId(profile.role)) profile.role = 'warrior';
+    const loadedWeapon = profile.weapon as string;
+    if (profile.role === 'summoner' && (loadedWeapon === 'stars' || loadedWeapon === 'totem')) {
+      profile.weapon = 'grimoire';
+    }
+    if (profile.role === 'assassin' && loadedWeapon === 'knife') profile.weapon = 'stars';
+    if (!isWeaponId(profile.weapon)) profile.weapon = 'basic';
+    const nextMaxMana = roleMaxMana(profile.role, profile.level);
+    const previousMaxMana = profile.maxMana;
+    const previousMana = profile.mana;
+    const hadFullOrUnlimitedMana =
+      previousMaxMana === undefined ||
+      previousMaxMana >= 999_999 ||
+      previousMana === undefined ||
+      previousMana >= previousMaxMana;
+    profile.maxMana = nextMaxMana;
+    profile.mana = hadFullOrUnlimitedMana
+      ? nextMaxMana
+      : Math.max(0, Math.min(nextMaxMana, Math.floor(previousMana)));
     profile.downed = false;
+
+    // La antigua Flecha Relámpago del Arquero ahora es Flecha Bomba.
+    if (profile.role === 'archer' && profile.skills?.['centella-celeste']) {
+      const legacyRank = profile.skills['centella-celeste'];
+      if (!profile.skills['flecha-bomba']) profile.skills['flecha-bomba'] = legacyRank;
+      delete profile.skills['centella-celeste'];
+    }
 
     // Habilidades: sólo ids válidos de la clase del personaje, rango 1..maxRank.
     const allowed = new Set(skillsForRole(profile.role).map((skill) => skill.id));
@@ -3186,25 +3324,34 @@ export class GameServer {
     const now = Date.now();
     if (now < session.nextAttackAt) return; // respeta el enfriamiento sin spamear errores
     const weapon = WEAPON_CATALOG[profile.weapon];
-    session.nextAttackAt = now + weapon.cooldownMs;
+    session.nextAttackAt = now + Math.max(100, Math.round(weapon.cooldownMs / this.attackSpeedMultiplier(session, profile, now)));
     profile.dir = dir;
 
     const map = getMap(profile.mapId);
     const wildsArray = [...room.wilds.values()];
-    // El ataque principal básico golpea solo al primer animal; el múltiple es ahora la habilidad de nivel 30.
-    const targetIds = weaponTargetIds(profile.weapon, { x: profile.x, y: profile.y }, dir, map, wildsArray).slice(0, 1);
+    const weaponTargets = weaponTargetIds(profile.weapon, { x: profile.x, y: profile.y }, dir, map, wildsArray);
+    // El ataque principal básico golpea solo al primer animal; el espíritu del grimorio salta a un segundo objetivo.
+    const targetIds =
+      weapon.pattern === 'spirit' ? weaponTargets.slice(0, weapon.maxTargets) : weaponTargets.slice(0, 1);
     const hits: AttackHit[] = [];
     const damageMult =
       this.weaponDamageMultiplier(session, profile, now) *
       attackSkillDamageMultiplier(profile, 'ataque-primario');
+    let dealtTotal = 0;
 
     for (const id of targetIds) {
       const wild = room.wilds.get(id);
       if (!wild || wild.hp <= 0) continue;
+      const crit = this.rollCritical(session, profile, now, false);
       const damage = Math.max(
         1,
-        Math.round(rollWeaponDamage(profile.weapon, profile.weaponLevel, profile.level, this.options.rng) * damageMult),
+        Math.round(
+          rollWeaponDamage(profile.weapon, profile.weaponLevel, profile.level, this.options.rng) *
+            damageMult *
+            crit.mult,
+        ),
       );
+      dealtTotal += Math.min(wild.hp, damage);
       wild.hp = Math.max(0, wild.hp - damage);
       const wasIdle = !wild.aggro;
       wild.aggro = true;
@@ -3216,7 +3363,7 @@ export class GameServer {
         wild.nextAttackAt = now + WILD_AGGRO_ATTACK_WINDUP_MS;
       }
       this.addThreat(wild, profile.id, damage * roleThreatMultiplier(profile.role));
-      hits.push({ spawnId: wild.id, damage, hp: wild.hp, defeated: wild.hp <= 0 });
+      hits.push({ spawnId: wild.id, damage, hp: wild.hp, defeated: wild.hp <= 0, ...(crit.crit ? { crit: true } : {}) });
     }
 
     this.broadcast(room, {
@@ -3226,6 +3373,7 @@ export class GameServer {
       dir,
       hits,
     });
+    this.applyLifesteal(session, room, dealtTotal, now);
 
     const notices: string[] = [];
     let changed = false;
@@ -3359,6 +3507,16 @@ export class GameServer {
         );
       }
     }
+    if (this.options.rng() < potionDropChance(wild.level, captured) * 0.5) {
+      const before = profile.manaPotions ?? 0;
+      profile.manaPotions = Math.min(MAX_MANA_POTIONS, before + 1);
+      const gained = profile.manaPotions - before;
+      if (gained > 0) {
+        notices.push(
+          `Botín: ${SPECIES[wild.speciesId].name} soltó ${gained} poción${gained === 1 ? '' : 'es'} de maná (tienes ${profile.manaPotions}).`,
+        );
+      }
+    }
     this.grantPlayerXp(session, rewards.playerXp, notices);
     const multiplier = this.partyMultiplierFor(profile);
     for (const creature of profile.team) {
@@ -3421,14 +3579,24 @@ export class GameServer {
     for (const effect of session.effects) {
       if (effect.kind === 'xp_bonus' && effect.expiresAt > now) xpBonus = Math.max(xpBonus, effect.value);
     }
+    const previousMaxMana = profile.maxMana ?? roleMaxMana(profile.role, profile.level);
+    const previousMana = profile.mana ?? previousMaxMana;
     const result = awardPlayerXp(
       profile,
       Math.round(amount * multiplier * (1 + xpBonus)),
       passiveTotals(profile).maxHp,
     );
+    if (result.levelsGained.length > 0) {
+      const nextMaxMana = roleMaxMana(profile.role, profile.level);
+      profile.maxMana = nextMaxMana;
+      profile.mana = Math.max(
+        0,
+        Math.min(nextMaxMana, Math.floor(previousMana + Math.max(0, nextMaxMana - previousMaxMana))),
+      );
+    }
     for (const level of result.levelsGained) {
       notices.push(`¡Subiste al nivel ${level}! +1 punto de habilidad.`);
-      notices.push(...unlockNotices(level));
+      notices.push(...unlockNotices(level, profile.role));
     }
     // Refresca la barra/modal de party para que todos vean el nivel y la vida nuevos.
     if (party) this.pushParty(party);
@@ -3581,12 +3749,45 @@ export class GameServer {
       return;
     }
     profile.potions -= 1;
-    const healed = Math.min(profile.maxHp - profile.hp, potionHealAmount(profile.maxHp));
+    const now = Date.now();
+    const received = this.healingReceivedMultiplier(session, profile, now);
+    const healed = Math.min(
+      profile.maxHp - profile.hp,
+      Math.max(1, Math.round(potionHealAmount(profile.maxHp) * received)),
+    );
     profile.hp += healed;
     this.commitProfile(session);
     this.sendProfile(session);
     this.pushPartyForPlayer(profile.id);
     this.sendNotice(session, `Bebes una poción y recuperas ${healed} HP (${profile.hp}/${profile.maxHp}).`, 'good');
+  }
+
+  /** Usa una poción de maná del inventario según el maná máximo de la clase. */
+  private handleUseManaPotion(session: Session): void {
+    const profile = session.profile!;
+    if (profile.mana >= profile.maxMana) {
+      this.sendNotice(session, 'Tu maná ya está al máximo.', 'info');
+      return;
+    }
+    if ((profile.manaPotions ?? 0) < 1) {
+      this.sendError(
+        session,
+        'NO_MANA_POTIONS',
+        'No te quedan pociones de maná. Cómpralas en el Bazar de Villa Raíz o consíguelas como botín.',
+      );
+      return;
+    }
+    profile.manaPotions = (profile.manaPotions ?? 0) - 1;
+    const restored = Math.min(profile.maxMana - profile.mana, manaPotionRestoreAmount(profile.maxMana));
+    profile.mana += restored;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(
+      session,
+      `Bebes una poción de maná y recuperas ${restored} de maná (${profile.mana}/${profile.maxMana}).`,
+      'good',
+    );
   }
 
   /** Usa un mapa de regreso para teletransportarse a Villa Raíz. */
@@ -3649,6 +3850,9 @@ export class GameServer {
       return;
     }
     // El resto de misiones se pueden entregar desde el diario en cualquier lugar.
+    const previousMaxMana = profile.maxMana ?? roleMaxMana(profile.role, profile.level);
+    const previousMana = profile.mana ?? previousMaxMana;
+    const previousLevel = profile.level;
     const result = claimQuest(profile, questId, this.partyMultiplierFor(profile));
     if (!result.ok) {
       this.sendError(session, result.code, result.message);
@@ -3657,9 +3861,18 @@ export class GameServer {
     if (result.quest.rewardRoleWeapon) {
       profile.maxHp = maxHpWithSkills(profile);
       profile.hp = profile.maxHp;
+      profile.maxMana = roleMaxMana(profile.role, profile.level);
+      profile.mana = profile.maxMana;
       session.cooldowns.clear();
       session.skillReadyAt.clear();
       this.clearEffects(session);
+    } else if (profile.level > previousLevel) {
+      const nextMaxMana = roleMaxMana(profile.role, profile.level);
+      profile.maxMana = nextMaxMana;
+      profile.mana = Math.max(
+        0,
+        Math.min(nextMaxMana, Math.floor(previousMana + Math.max(0, nextMaxMana - previousMaxMana))),
+      );
     }
     this.commitProfile(session);
     this.sendProfile(session);
@@ -3772,6 +3985,36 @@ export class GameServer {
     this.sendNotice(
       session,
       `Compraste ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} por ${pack.cost} monedas.`,
+      'good',
+    );
+  }
+
+  private handleBuyManaPotions(session: Session, quantity: number): void {
+    const profile = session.profile!;
+    if (!this.nearNpc(session, 'shop')) {
+      this.sendError(session, 'TOO_FAR', 'Acércate al Tendero Tilo en la plaza de Villa Raíz.');
+      return;
+    }
+    const pack = MANA_POTION_PACKS.find((p) => p.quantity === quantity);
+    if (!pack) {
+      this.sendError(session, 'BAD_QUANTITY', 'Sólo se venden pociones de maná sueltas o en paquetes de 5.');
+      return;
+    }
+    if ((profile.manaPotions ?? 0) + pack.quantity > MAX_MANA_POTIONS) {
+      this.sendError(session, 'MANA_POTIONS_FULL', `No puedes llevar más de ${MAX_MANA_POTIONS} pociones de maná.`);
+      return;
+    }
+    if (profile.money < pack.cost) {
+      this.sendError(session, 'NO_MONEY', `Necesitas ${pack.cost} monedas y tienes ${profile.money}.`);
+      return;
+    }
+    profile.money -= pack.cost;
+    profile.manaPotions = (profile.manaPotions ?? 0) + pack.quantity;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendNotice(
+      session,
+      `Compraste ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} de maná por ${pack.cost} monedas.`,
       'good',
     );
   }
@@ -3900,11 +4143,12 @@ export class GameServer {
     }
     this.commitProfile(session);
     this.sendProfile(session);
+    const learnedName = skillDisplayName(result.skill, profile.role);
     this.sendNotice(
       session,
       result.previousRank === 0
-        ? `Aprendiste «${result.skill.name}» (rango 1/${result.skill.maxRank}).`
-        : `Mejoraste «${result.skill.name}» a rango ${result.rank}/${result.skill.maxRank}.`,
+        ? `Aprendiste «${learnedName}» (rango 1/${result.skill.maxRank}).`
+        : `Mejoraste «${learnedName}» a rango ${result.rank}/${result.skill.maxRank}.`,
       'good',
     );
     if (result.maxHpGain > 0) this.sendNotice(session, `+${result.maxHpGain} HP máximo.`, 'good');
@@ -3912,6 +4156,142 @@ export class GameServer {
 
   private abilityEffectValue(effect: SkillEffectDef, rank: number): number {
     return effect.values[Math.min(Math.max(0, rank - 1), effect.values.length - 1)] ?? 0;
+  }
+
+  /**
+   * Objetivos del ataque múltiple según la clase: cada rol tiene una forma
+   * distinta de elegir a quién golpea.
+   */
+  private multiAttackTargetIds(
+    role: RoleId,
+    profile: PlayerProfile,
+    room: Room,
+    map: GameMapDef,
+    facing: Direction,
+  ): string[] {
+    const origin = { x: profile.x, y: profile.y };
+    const wilds = [...room.wilds.values()].filter((wild) => wild.hp > 0);
+    const maxTargets = SECONDARY_ATTACK_MAX_TARGETS;
+    const wildAtPos = (x: number, y: number): WildEntity | undefined =>
+      wilds.find((wild) => wild.x === x && wild.y === y);
+    const sortedNear = (center: TilePos, radius: number, includeCenter: boolean): WildEntity[] =>
+      wilds
+        .map((wild) => ({ wild, dist: manhattan(wild, center) }))
+        .filter(({ dist }) => (includeCenter ? dist <= radius : dist >= 1 && dist <= radius))
+        .sort((a, b) => a.dist - b.dist)
+        .map(({ wild }) => wild);
+
+    if (role === 'warrior' || role === 'cleric') {
+      return specialAttackTargets('around3', origin, facing, map, wilds, maxTargets);
+    }
+
+    if (role === 'assassin') {
+      return sortedNear(origin, 5, false)
+        .slice(0, 4)
+        .map((wild) => wild.id);
+    }
+
+    if (role === 'sorcerer') {
+      let impact: WildEntity | null = null;
+      for (let forward = 1; forward <= 7; forward++) {
+        const tile = offsetTile(origin, facing, forward, 0);
+        if (!isWalkable(map, tile.x, tile.y)) break;
+        const wild = wildAtPos(tile.x, tile.y);
+        if (wild) {
+          impact = wild;
+          break;
+        }
+      }
+      if (!impact) return [];
+      const ids = [impact.id];
+      for (const wild of sortedNear(impact, 3, true)) {
+        if (ids.includes(wild.id)) continue;
+        ids.push(wild.id);
+        if (ids.length >= maxTargets) break;
+      }
+      return ids;
+    }
+
+    if (role === 'archer') {
+      let impactTile: TilePos | null = null;
+      for (let forward = 1; forward <= 8; forward++) {
+        const tile = offsetTile(origin, facing, forward, 0);
+        if (!isWalkable(map, tile.x, tile.y)) break;
+        impactTile = tile;
+        if (wildAtPos(tile.x, tile.y)) break;
+      }
+      if (!impactTile) return [];
+      return sortedNear(impactTile, 2, true)
+        .slice(0, maxTargets)
+        .map((wild) => wild.id);
+    }
+
+    if (role === 'gunslinger') {
+      const dirs: Direction[] = ['up', 'down', 'left', 'right'];
+      const seen = new Set<string>();
+      const candidates: Array<{ wild: WildEntity; dist: number }> = [];
+      for (const dir of dirs) {
+        for (let forward = 1; forward <= 6; forward++) {
+          const tile = offsetTile(origin, dir, forward, 0);
+          if (!isWalkable(map, tile.x, tile.y)) break;
+          const wild = wildAtPos(tile.x, tile.y);
+          if (!wild || seen.has(wild.id)) continue;
+          seen.add(wild.id);
+          candidates.push({ wild, dist: manhattan(wild, origin) });
+        }
+      }
+      candidates.sort((a, b) => a.dist - b.dist);
+      return candidates.slice(0, maxTargets).map(({ wild }) => wild.id);
+    }
+
+    if (role === 'summoner') {
+      const ownSummons = [...room.summons.values()].filter((summon) => summon.ownerId === profile.id);
+      const candidates: Array<{ wild: WildEntity; dist: number }> = [];
+      for (const wild of wilds) {
+        let best = Infinity;
+        const toPlayer = manhattan(wild, origin);
+        if (toPlayer >= 1 && toPlayer <= 4) best = toPlayer;
+        for (const summon of ownSummons) {
+          const toSummon = manhattan(wild, summon);
+          if (toSummon >= 1 && toSummon <= 2) best = Math.min(best, toSummon);
+        }
+        if (Number.isFinite(best)) candidates.push({ wild, dist: best });
+      }
+      candidates.sort((a, b) => a.dist - b.dist);
+      return candidates.slice(0, maxTargets).map(({ wild }) => wild.id);
+    }
+
+    return specialAttackTargets('around3', origin, facing, map, wilds, maxTargets);
+  }
+
+  /** La Aureola Sagrada del Clérigo sana al instante un 15 % del daño infligido. */
+  private healClericHalo(room: Room, casterProfile: PlayerProfile, dealtTotal: number, now: number): void {
+    if (dealtTotal <= 0) return;
+    const base = Math.max(1, Math.round(dealtTotal * 0.15 * (1 + passiveTotals(casterProfile).healPower)));
+    const party = this.partyOf(casterProfile.id);
+    const memberIds = party ? party.memberIds : [casterProfile.id];
+    for (const memberId of memberIds) {
+      const memberSession = room.sessions.get(memberId);
+      const memberProfile = memberSession?.profile;
+      if (!memberSession || !memberProfile || memberProfile.downed) continue;
+      if (memberId !== casterProfile.id && manhattan(memberProfile, casterProfile) > 5) continue;
+      const received = this.healingReceivedMultiplier(memberSession, memberProfile, now);
+      const healed = Math.min(memberProfile.maxHp - memberProfile.hp, Math.max(0, Math.round(base * received)));
+      if (healed <= 0) continue;
+      memberProfile.hp += healed;
+      this.commitProfile(memberSession);
+      this.sendProfile(memberSession);
+      this.pushPartyForPlayer(memberId);
+      this.broadcast(room, {
+        type: 'ability:cast',
+        playerId: memberId,
+        skillId: 'ataque-multiple',
+        kind: 'heal_over_time',
+        heal: healed,
+        tick: true,
+        color: '#ffe08a',
+      });
+    }
   }
 
   /**
@@ -3966,28 +4346,35 @@ export class GameServer {
 
     let spentMana = false;
     const manaCost = skillManaCost(skill, rank);
-    if (manaCost > 0 && profile.maxMana < MANA_UNLIMITED) {
+    if (manaCost > 0) {
       if (profile.mana < manaCost) {
-        this.sendError(session, 'NO_MANA', `No tienes magia suficiente (necesitas ${manaCost}).`);
+        this.sendError(
+          session,
+          'NO_MANA',
+          `No tienes maná suficiente para «${skillDisplayName(skill, profile.role)}» (necesitas ${manaCost} y tienes ${profile.mana}).`,
+        );
         return;
       }
       profile.mana -= manaCost;
       spentMana = true;
     }
+    const skillLabel = skillDisplayName(skill, profile.role);
     const readyAt = session.cooldowns.get(skillId) ?? 0;
     if (now < readyAt) {
       this.sendError(
         session,
         'ABILITY_COOLDOWN',
-        `«${skill.name}» aún se está recargando (${Math.ceil((readyAt - now) / 1000)} s).`,
+        `«${skillLabel}» aún se está recargando (${Math.ceil((readyAt - now) / 1000)} s).`,
       );
       return;
     }
     const cd = skillCooldownWithPassives(profile, skill, rank);
     session.cooldowns.set(skillId, now + cd);
 
-    const facing: Direction = skill.target === 'direction' && dir ? dir : profile.dir;
-    if (skill.target === 'direction' && dir && profile.dir !== dir) {
+    const isMultiAttack = skillId === 'ataque-multiple';
+    const usesFacing = skill.target === 'direction' || isMultiAttack;
+    const facing: Direction = usesFacing && dir ? dir : profile.dir;
+    if (usesFacing && dir && profile.dir !== dir) {
       profile.dir = dir;
       this.broadcast(room, { type: 'player:faced', playerId: profile.id, dir }, profile.id);
     }
@@ -4000,7 +4387,8 @@ export class GameServer {
     };
 
     let special: SkillEffectDef | undefined;
-    const payload: AbilityCastMessage = { ...base, skillName: skill.name };
+    let freezeMs = 0;
+    const payload: AbilityCastMessage = { ...base, skillName: skillLabel };
     let effectsChanged = false;
 
     for (const effect of skill.effects) {
@@ -4012,12 +4400,26 @@ export class GameServer {
         case 'heal_over_time':
         case 'mana_regen':
         case 'damage_reduction':
-        case 'xp_bonus': {
+        case 'xp_bonus':
+        case 'attack_speed':
+        case 'evasion':
+        case 'crit_chance':
+        case 'crit_damage':
+        case 'spell_power':
+        case 'spell_crit':
+        case 'thorns':
+        case 'lifesteal':
+        case 'healing_received': {
           const duration = effect.durationMs ?? 0;
+          // La potencia de curación del lanzador se aplica al valor guardado del efecto.
+          const storedValue =
+            effect.kind === 'heal_over_time'
+              ? value * (1 + passiveTotals(profile).healPower)
+              : value;
           const effectState = {
             skillId,
             kind: effect.kind,
-            value,
+            value: storedValue,
             expiresAt: now + duration,
             sourceId: profile.id,
             sourceName: profile.name,
@@ -4040,12 +4442,13 @@ export class GameServer {
             this.applyEffect(session, effectState);
           }
           effectsChanged = true;
-          payload.kind = effect.kind;
+          if (!payload.kind) payload.kind = effect.kind;
           payload.durationMs = Math.max(payload.durationMs ?? 0, duration);
+          if (payload.effectValue === undefined) payload.effectValue = storedValue;
           if (effect.kind === 'haste') payload.haste = value;
           if (effect.kind === 'damage_buff') payload.damageBuff = value;
           if (effect.kind === 'shield') payload.shield = value;
-          if (effect.kind === 'heal_over_time') payload.heal = value;
+          if (effect.kind === 'heal_over_time') payload.heal = storedValue;
           if (effect.kind === 'damage_reduction') payload.damageReduction = value;
           break;
         }
@@ -4084,6 +4487,9 @@ export class GameServer {
           payload.revivedPlayerId = targetProfile.id;
           break;
         }
+        case 'freeze':
+          freezeMs = Math.max(freezeMs, effect.durationMs ?? 0);
+          break;
         case 'special_attack':
           special = effect;
           break;
@@ -4099,23 +4505,36 @@ export class GameServer {
       const multiplier = this.abilityEffectValue(special, rank);
       const map = getMap(profile.mapId);
       const wildsArray = [...room.wilds.values()];
-      const targetIds = specialAttackTargets(
-        pattern,
-        { x: profile.x, y: profile.y },
-        facing,
-        map,
-        wildsArray,
-        special.maxTargets ?? 4,
-      );
-      const damageMult = this.weaponDamageMultiplier(session, profile, now) * multiplier;
+      const targetIds = isMultiAttack
+        ? this.multiAttackTargetIds(profile.role, profile, room, map, facing)
+        : specialAttackTargets(
+            pattern,
+            { x: profile.x, y: profile.y },
+            facing,
+            map,
+            wildsArray,
+            special.maxTargets ?? 4,
+          );
+      const skillPowerMult =
+        (1 + passiveTotals(profile).skillPower) *
+        Math.max(1, this.activeEffectMax(session, 'spell_power', now));
+      const damageMult = this.weaponDamageMultiplier(session, profile, now) * multiplier * skillPowerMult;
       const hits: AttackHit[] = [];
+      let dealtTotal = 0;
       for (const id of targetIds) {
         const wild = room.wilds.get(id);
         if (!wild || wild.hp <= 0) continue;
+        const wasPoisoned = Boolean(wild.poisoned);
+        const crit = this.rollCritical(session, profile, now, true);
         const damage = Math.max(
           1,
-          Math.round(rollWeaponDamage(profile.weapon, profile.weaponLevel, profile.level, this.options.rng) * damageMult),
+          Math.round(
+            rollWeaponDamage(profile.weapon, profile.weaponLevel, profile.level, this.options.rng) *
+              damageMult *
+              crit.mult,
+          ),
         );
+        dealtTotal += Math.min(wild.hp, damage);
         wild.hp = Math.max(0, wild.hp - damage);
         const wasIdle = !wild.aggro;
         wild.aggro = true;
@@ -4125,10 +4544,43 @@ export class GameServer {
           wild.nextMoveAt = now + WILD_AGGRO_MOVE_DELAY_MS;
           wild.nextAttackAt = now + WILD_AGGRO_ATTACK_WINDUP_MS;
         }
+        if (freezeMs > 0 && wild.hp > 0) {
+          wild.frozen = true;
+          wild.frozenUntil = Math.max(wild.frozenUntil ?? 0, now + freezeMs);
+        }
+        if (isMultiAttack && profile.role === 'sorcerer' && wild.hp > 0) {
+          const poisonDamage = Math.max(1, Math.round(damage * 0.25));
+          wild.poisoned = true;
+          wild.poisonDamage = Math.max(wild.poisonDamage ?? 0, poisonDamage);
+          wild.poisonUntil = Math.max(wild.poisonUntil ?? 0, now + 5000);
+          if (!wasPoisoned || !wild.poisonNextTickAt || wild.poisonNextTickAt <= now) {
+            wild.poisonNextTickAt = now + 1000;
+          }
+          wild.poisonSourceId = profile.id;
+          wild.poisonSkillId = skillId;
+        }
         this.addThreat(wild, profile.id, damage * roleThreatMultiplier(profile.role));
-        hits.push({ spawnId: wild.id, damage, hp: wild.hp, defeated: wild.hp <= 0 });
+        hits.push({ spawnId: wild.id, damage, hp: wild.hp, defeated: wild.hp <= 0, ...(crit.crit ? { crit: true } : {}) });
+      }
+      if (payload.kind && payload.kind !== 'special_attack') {
+        this.broadcast(room, payload);
       }
       this.broadcast(room, { ...payload, kind: 'special_attack', pattern, hits });
+      this.applyLifesteal(session, room, dealtTotal, now);
+
+      if (isMultiAttack && profile.role === 'warrior') {
+        for (const hit of hits) {
+          const wild = room.wilds.get(hit.spawnId);
+          if (!wild || wild.hp <= 0) continue;
+          wild.tauntedBy = profile.id;
+          wild.tauntUntil = now + 2500;
+          wild.aggro = true;
+          wild.targetId = profile.id;
+          this.addThreat(wild, profile.id, 999_999);
+        }
+      } else if (isMultiAttack && profile.role === 'cleric') {
+        this.healClericHalo(room, profile, dealtTotal, now);
+      }
 
       const notices: string[] = [];
       let changed = false;
@@ -4183,13 +4635,11 @@ export class GameServer {
         let nextTick = effect.nextTickAt ?? now + 1000;
         while (nextTick <= effect.expiresAt && now >= nextTick) {
           nextTick += 1000;
-          if (profile.maxMana < MANA_UNLIMITED) {
-            const gained = Math.min(profile.maxMana - profile.mana, Math.max(1, Math.round(effect.value)));
-            if (gained > 0) {
-              profile.mana += gained;
-              this.commitProfile(session);
-              this.sendProfile(session);
-            }
+          const gained = Math.min(profile.maxMana - profile.mana, Math.max(1, Math.round(effect.value)));
+          if (gained > 0) {
+            profile.mana += gained;
+            this.commitProfile(session);
+            this.sendProfile(session);
           }
         }
         effect.nextTickAt = nextTick;
@@ -4201,7 +4651,7 @@ export class GameServer {
         continue;
       }
       if (effect.kind === 'heal_over_time') {
-        const received = 1 + passiveTotals(profile).healingReceived;
+        const received = this.healingReceivedMultiplier(session, profile, now);
         const perTick = Math.max(1, Math.round(effect.value * received));
         let nextTick = effect.nextTickAt ?? now + 1000;
         while (nextTick <= effect.expiresAt && now >= nextTick) {
@@ -4292,7 +4742,65 @@ export class GameServer {
     }
   }
 
+  /** Aplica el daño periódico del veneno; devuelve true si el salvaje murió. */
+  private tickWildPoison(room: Room, wild: WildEntity, now: number): boolean {
+    if (!wild.poisoned) return false;
+    const end = wild.poisonUntil ?? 0;
+    let next = wild.poisonNextTickAt ?? now + 1000;
+    const hits: AttackHit[] = [];
+    while (wild.hp > 0 && next <= end && now >= next) {
+      next += 1000;
+      const damage = Math.max(1, wild.poisonDamage ?? 1);
+      wild.hp = Math.max(0, wild.hp - damage);
+      hits.push({ spawnId: wild.id, damage, hp: wild.hp, defeated: wild.hp <= 0 });
+    }
+    if (hits.length > 0) {
+      this.broadcast(room, {
+        type: 'ability:cast',
+        playerId: wild.poisonSourceId ?? '',
+        skillId: wild.poisonSkillId ?? 'ataque-multiple',
+        kind: 'poison',
+        hits,
+        color: '#8ef08a',
+      });
+    }
+    if (wild.hp <= 0) {
+      const sourceSession = wild.poisonSourceId ? room.sessions.get(wild.poisonSourceId) : undefined;
+      this.onDungeonWildDefeated(room, wild);
+      room.wilds.delete(wild.id);
+      this.broadcast(room, { type: 'wild:removed', spawnId: wild.id, reason: 'fainted' });
+      if (sourceSession?.profile) {
+        const notices: string[] = [];
+        this.applyHuntRewards(sourceSession, wild, false, notices);
+        this.commitProfile(sourceSession);
+        this.sendProfile(sourceSession);
+        this.sendNotices(sourceSession, notices, 'good');
+      }
+      return true;
+    }
+    wild.poisonNextTickAt = next;
+    if (next > end) {
+      wild.poisoned = false;
+      wild.poisonUntil = 0;
+      wild.poisonNextTickAt = 0;
+      wild.poisonDamage = 0;
+      wild.poisonSourceId = undefined;
+      wild.poisonSkillId = undefined;
+    }
+    if (hits.length > 0 || !wild.poisoned) {
+      this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+    }
+    return false;
+  }
+
   private tickWild(room: Room, wild: WildEntity, now: number): void {
+    if (this.tickWildPoison(room, wild, now)) return;
+    if (wild.frozen) {
+      if (now < (wild.frozenUntil ?? 0)) return;
+      wild.frozen = false;
+      wild.frozenUntil = 0;
+      this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(wild) });
+    }
     if (wild.dungeonRunId) {
       this.tickDungeonWild(room, wild, now);
       return;
@@ -4450,7 +4958,7 @@ export class GameServer {
       this.options.rng,
       difficulty.wildDamageMultiplier,
     );
-    this.damagePlayerSession(session, room, damage, now);
+    this.damagePlayerSession(session, room, damage, now, wild);
   }
 
   /** Ataque a distancia de salvajes de nivel alto: hechizo, orbe o proyectil de fuego. */
@@ -4475,7 +4983,7 @@ export class GameServer {
       difficulty.wildDamageMultiplier,
     );
     if (!guardian) {
-      this.damagePlayerSession(session, room, damage, now);
+      this.damagePlayerSession(session, room, damage, now, wild);
       return;
     }
     guardian.hp = Math.max(0, guardian.hp - damage);
@@ -4520,18 +5028,40 @@ export class GameServer {
    * de `player:hurt` y, si llega a 0 HP, estado caído en mazmorra o derrota
    * normal en el mundo abierto.
    */
-  private damagePlayerSession(session: Session, room: Room, rawDamage: number, now: number): void {
+  private damagePlayerSession(
+    session: Session,
+    room: Room,
+    rawDamage: number,
+    now: number,
+    attacker?: WildEntity,
+  ): void {
     const profile = session.profile!;
     if (profile.admin && profile.adminGodMode) return;
+    const totals = passiveTotals(profile);
+    // Evasión: pasiva + efecto temporal `evasion`. Un golpe esquivado no hace daño ni consume escudo.
+    if (rawDamage > 0) {
+      const evadeChance = Math.min(0.75, totals.evasion + this.activeEffectMax(session, 'evasion', now));
+      if (evadeChance > 0 && this.options.rng() < evadeChance) {
+        this.broadcast(room, {
+          type: 'player:hurt',
+          playerId: profile.id,
+          damage: 0,
+          absorbed: 0,
+          hp: profile.hp,
+          evaded: true,
+        });
+        return;
+      }
+    }
     let damage = Math.max(0, rawDamage);
     let absorbed = 0;
-    let reduction = 0;
-    for (const effect of session.effects) {
-      if (effect.kind === 'damage_reduction' && effect.expiresAt > now) reduction = Math.max(reduction, effect.value);
-    }
-    if (reduction > 0) damage = Math.max(1, Math.round(damage * (1 - reduction)));
+    const reduction = Math.min(
+      0.85,
+      totals.damageReduction + this.activeEffectMax(session, 'damage_reduction', now),
+    );
+    if (reduction > 0 && damage > 0) damage = Math.max(1, Math.round(damage * (1 - reduction)));
     const shield = this.activeShield(session, now);
-    if (shield) {
+    if (shield && damage > 0) {
       absorbed = Math.min(shield.value, damage);
       shield.value -= absorbed;
       damage -= absorbed;
@@ -4547,6 +5077,44 @@ export class GameServer {
       absorbed,
       hp: profile.hp,
     });
+    // Espinas: refleja un porcentaje del daño realmente recibido al atacante cuerpo a cuerpo.
+    if (attacker && damage > 0 && attacker.hp > 0) {
+      const thornsBase = this.activeEffectMax(session, 'thorns', now);
+      if (thornsBase > 0) {
+        const pct = thornsBase * (1 + totals.thornsPower);
+        const reflected = Math.max(1, Math.round(damage * pct));
+        attacker.hp = Math.max(0, attacker.hp - reflected);
+        attacker.aggro = true;
+        attacker.targetId = profile.id;
+        attacker.expiresAt = now + room.wildTtlMs;
+        const hit: AttackHit = {
+          spawnId: attacker.id,
+          damage: reflected,
+          hp: attacker.hp,
+          defeated: attacker.hp <= 0,
+        };
+        this.broadcast(room, {
+          type: 'ability:cast',
+          playerId: profile.id,
+          skillId: 'thorns',
+          kind: 'thorns',
+          hits: [hit],
+          color: '#b98cff',
+        });
+        if (attacker.hp <= 0) {
+          this.onDungeonWildDefeated(room, attacker);
+          const notices: string[] = [];
+          this.applyHuntRewards(session, attacker, false, notices);
+          room.wilds.delete(attacker.id);
+          this.broadcast(room, { type: 'wild:removed', spawnId: attacker.id, reason: 'fainted' });
+          this.commitProfile(session);
+          this.sendProfile(session);
+          this.sendNotices(session, notices, 'good');
+        } else {
+          this.broadcast(room, { type: 'wild:updated', wild: toWildSpawn(attacker) });
+        }
+      }
+    }
     if (profile.hp <= 0) {
       if (this.runOf(profile.id)) {
         this.handleDowned(session, now);
@@ -4587,12 +5155,15 @@ export class GameServer {
 
   /* ---------------------------------- IA de mazmorra ---------------------------------- */
 
-  private pickDungeonTarget(room: Room, wild: WildEntity): Session | null {
+  private pickDungeonTarget(room: Room, wild: WildEntity, now: number): Session | null {
     if (wild.tauntedBy) {
-      const session = room.sessions.get(wild.tauntedBy);
-      const profile = session?.profile;
-      if (session && profile && !profile.downed) return session;
+      if ((wild.tauntUntil ?? 0) > now) {
+        const session = room.sessions.get(wild.tauntedBy);
+        const profile = session?.profile;
+        if (session && profile && !profile.downed) return session;
+      }
       wild.tauntedBy = null;
+      wild.tauntUntil = 0;
     }
     if (wild.threat) {
       let best: Session | null = null;
@@ -4689,7 +5260,7 @@ export class GameServer {
       });
     }
 
-    let target = this.pickDungeonTarget(room, wild);
+    let target = this.pickDungeonTarget(room, wild, now);
     if (!target && wild.isBoss) {
       // El jefe persigue al héroe vivo más cercano aunque no haya amenaza.
       let bestDist = Infinity;
@@ -5225,8 +5796,12 @@ export class GameServer {
         if (profile.hp >= profile.maxHp) continue;
         if (profile.hp / profile.maxHp > skill.healThreshold) continue;
         session.skillReadyAt.set(member.id, now + skill.cooldownMs);
-        const received = 1 + passiveTotals(profile).healingReceived;
-        const amount = Math.max(1, Math.round(companionHealAmount(member.speciesId, member.level) * received));
+        const received = this.healingReceivedMultiplier(session, profile, now);
+        const healPower = 1 + passiveTotals(profile).healPower;
+        const amount = Math.max(
+          1,
+          Math.round(companionHealAmount(member.speciesId, member.level) * received * healPower),
+        );
         const healed = Math.min(amount, profile.maxHp - profile.hp);
         profile.hp += healed;
         if (healed > 0) {

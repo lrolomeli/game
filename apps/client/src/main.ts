@@ -6,6 +6,7 @@ import {
   getMap,
   getSkill,
   passiveTotals,
+  skillDisplayName,
   skillCooldownWithPassives,
   type ClientMessage,
   type Direction,
@@ -131,10 +132,14 @@ class App implements GameBridge {
       onReviveCreature: (creatureId) => this.send({ type: 'creature:revive', creatureId }),
       onBuyBalls: (quantity) => this.send({ type: 'shop:buyBalls', quantity }),
       onBuyPotions: (quantity) => this.send({ type: 'shop:buyPotions', quantity }),
+      onBuyManaPotions: (quantity) => this.send({ type: 'shop:buyManaPotions', quantity }),
       onBuyMaps: (quantity) => this.send({ type: 'shop:buyMaps', quantity }),
       onBuyRevives: (quantity) => this.send({ type: 'shop:buyRevives', quantity }),
       onUsePotion: () => {
         if (this.net?.isOpen && this.profile && !this.profile.downed) this.send({ type: 'potion:use' });
+      },
+      onUseManaPotion: () => {
+        if (this.net?.isOpen && this.profile && !this.profile.downed) this.send({ type: 'mana-potion:use' });
       },
       onUseReturnMap: () => {
         if (this.net?.isOpen && this.profile && !this.profile.downed) this.send({ type: 'return:useMap' });
@@ -173,6 +178,9 @@ class App implements GameBridge {
       },
       onAdminHeal: () => {
         this.send({ type: 'admin:heal' });
+      },
+      onAdminMana: () => {
+        this.send({ type: 'admin:mana' });
       },
       onAdminResources: () => {
         this.send({ type: 'admin:resources' });
@@ -688,20 +696,21 @@ class App implements GameBridge {
     if (!profile) return;
     const def = getSkill(skillId);
     if (!def || def.kind !== 'active') return;
+    const displayName = skillDisplayName(def, profile.role);
     if (profile.level < def.unlockLevel) {
-      this.ui.toast(`«${def.name}» se desbloquea en el nivel ${def.unlockLevel}.`, 'warn');
+      this.ui.toast(`«${displayName}» se desbloquea en el nivel ${def.unlockLevel}.`, 'warn');
       return;
     }
     const rank = profile.skills[skillId] ?? 0;
     if (rank < 1) {
-      this.ui.toast(`Aprende «${def.name}» en Habilidades (K) para usar esta habilidad.`, 'warn');
+      this.ui.toast(`Aprende «${displayName}» en Habilidades (K) para usar esta habilidad.`, 'warn');
       return;
     }
     const view = this.getAbilityView();
     const isSummonSkill = def.effects.some((effect) => effect.kind === 'summon');
     const recalling = isSummonSkill && this.activeSummons.size > 0;
     if (!recalling && (view.cooldowns[skillId] ?? 0) > 0) return;
-    const facing = def.target === 'direction' ? dir : undefined;
+    const facing = def.target === 'direction' || def.id === 'ataque-multiple' ? dir : undefined;
     this.profile = { ...profile, dir };
     const sent = this.send({ type: 'ability:cast', skillId, ...(facing ? { dir: facing } : {}) });
     if (!sent) return;
@@ -767,6 +776,17 @@ class App implements GameBridge {
       if (effect.kind === 'haste') mult = Math.max(mult, effect.value);
     }
     return mult;
+  }
+
+  getAttackSpeedMultiplier(): number {
+    const profile = this.profile;
+    if (!profile) return 1;
+    let active = 0;
+    for (const effect of this.getAbilityView().effects) {
+      if (effect.kind === 'attack_speed') active = Math.max(active, effect.value);
+    }
+    const bonus = passiveTotals(profile).attackSpeed + active;
+    return Math.max(0.2, Math.min(3, 1 + bonus));
   }
 
   sendAttack(dir: Direction): void {

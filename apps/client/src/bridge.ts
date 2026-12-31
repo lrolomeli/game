@@ -26,8 +26,10 @@ export interface GameBridge {
   getSkillKeybinds(): Record<string, string>;
   /** Lanza una habilidad activa del héroe en la dirección indicada (si la usa). */
   castAbility(skillId: string, dir: Direction): void;
-  /** Multiplicador de velocidad de paso actual (Paso Veloz, Danza de Sombras…). */
+  /** Multiplicador de velocidad de paso actual (Paso Veloz, Viento de Colmena…). */
   getMoveSpeedMultiplier(): number;
+  /** Multiplicador de velocidad de ataque actual (Danza de Sombras, Reflejos…). */
+  getAttackSpeedMultiplier(): number;
   setPrompt(target: InteractTarget | null): void;
   interact(target: InteractTarget): void;
 }

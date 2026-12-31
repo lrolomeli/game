@@ -101,6 +101,16 @@ export function weaponTargetIds(
     return targets;
   }
 
+  if (weapon.pattern === 'spirit') {
+    // Espíritu del grimorio: impacta al primero de la línea y salta a otro cercano.
+    const first = firstWildInLine(origin, dir, map, wilds, weapon.range);
+    if (!first) return targets;
+    add(first);
+    const bounce = wildsWithin(first, wilds, 4, new Set([first.id]))[0];
+    add(bounce);
+    return targets;
+  }
+
   // cone (estrellas)
   const candidates: Array<{ wild: TargetableWild; score: number }> = [];
   for (let forward = 1; forward <= weapon.range; forward++) {
@@ -256,7 +266,59 @@ const SPECIAL_RANGES: Record<SpecialAttackPattern, number> = {
   line_pierce4: 10,
   splash_line: 6,
   cone4: 4,
+  arc3: 2,
+  volley: 8,
+  ricochet: 8,
+  blast: 8,
+  chain: 8,
+  cross: 3,
+  nova: 4,
+  barrage: 6,
+  supernova: 5,
+  blades: 3,
+  smite: 6,
+  halo: 3,
+  bomb: 8,
 };
+
+/** Primer salvaje en línea recta (con alcance y bloqueo de terreno). */
+function firstWildInLine(
+  origin: TilePos,
+  dir: Direction,
+  map: GameMapDef,
+  wilds: ReadonlyArray<TargetableWild>,
+  range: number,
+): TargetableWild | undefined {
+  for (let forward = 1; forward <= range; forward++) {
+    const tile = offsetTile(origin, dir, forward, 0);
+    if (!isWalkable(map, tile.x, tile.y)) return undefined;
+    const wild = wildAt(wilds, tile.x, tile.y);
+    if (wild) return wild;
+  }
+  return undefined;
+}
+
+/** Salvajes dentro de un radio Manhattan, del más cercano al más lejano. */
+function wildsWithin(
+  center: TilePos,
+  wilds: ReadonlyArray<TargetableWild>,
+  radius: number,
+  exclude: ReadonlySet<string> = new Set(),
+): TargetableWild[] {
+  return wilds
+    .filter((wild) => {
+      if (exclude.has(wild.id)) return false;
+      const dist = Math.abs(wild.x - center.x) + Math.abs(wild.y - center.y);
+      return dist >= 1 && dist <= radius;
+    })
+    .sort(
+      (a, b) =>
+        Math.abs(a.x - center.x) +
+        Math.abs(a.y - center.y) -
+        (Math.abs(b.x - center.x) + Math.abs(b.y - center.y)),
+    );
+}
+
 
 /**
  * Objetivos alcanzados por un ataque especial de habilidad. Los patrones
@@ -281,6 +343,7 @@ export function specialAttackTargets(
     pattern === 'around1' ||
     pattern === 'around2' ||
     pattern === 'around3' ||
+    pattern === 'halo' ||
     pattern === 'vision'
   ) {
     const radius = SPECIAL_RANGES[pattern];
@@ -346,6 +409,159 @@ export function specialAttackTargets(
           (Math.abs(b.x - impact!.wild.x) + Math.abs(b.y - impact!.wild.y)),
       );
     for (const wild of nearby) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'smite') {
+    const nearby = wildsWithin(origin, wilds, SPECIAL_RANGES.smite, new Set());
+    add(nearby[0]);
+    return targets;
+  }
+
+  if (pattern === 'cross') {
+    const radius = SPECIAL_RANGES.cross;
+    const nearby = wilds
+      .filter((wild) => {
+        const dx = Math.abs(wild.x - origin.x);
+        const dy = Math.abs(wild.y - origin.y);
+        const dist = dx + dy;
+        return dist >= 1 && dist <= radius && (dx === 0 || dy === 0);
+      })
+      .sort(
+        (a, b) =>
+          Math.abs(a.x - origin.x) +
+          Math.abs(a.y - origin.y) -
+          (Math.abs(b.x - origin.x) + Math.abs(b.y - origin.y)),
+      );
+    for (const wild of nearby) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'nova' || pattern === 'supernova') {
+    for (const wild of wildsWithin(origin, wilds, SPECIAL_RANGES[pattern])) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'arc3') {
+    const range = SPECIAL_RANGES.arc3;
+    const candidates: Array<{ wild: TargetableWild; score: number }> = [];
+    for (let forward = 1; forward <= range; forward++) {
+      for (const side of [-1, 0, 1]) {
+        const tile = offsetTile(origin, dir, forward, side);
+        if (!isWalkable(map, tile.x, tile.y)) continue;
+        const wild = wildAt(wilds, tile.x, tile.y);
+        if (wild) candidates.push({ wild, score: forward * 10 + Math.abs(side) });
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score);
+    for (const candidate of candidates) add(candidate.wild);
+    return targets;
+  }
+
+  if (pattern === 'blades') {
+    const range = SPECIAL_RANGES.blades;
+    const candidates: Array<{ wild: TargetableWild; score: number }> = [];
+    for (let forward = 1; forward <= range; forward++) {
+      for (const side of [-1, 0, 1]) {
+        const tile = offsetTile(origin, dir, forward, side);
+        if (!isWalkable(map, tile.x, tile.y)) continue;
+        const wild = wildAt(wilds, tile.x, tile.y);
+        if (wild) candidates.push({ wild, score: forward * 10 + Math.abs(side) });
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score);
+    for (const candidate of candidates) add(candidate.wild);
+    return targets;
+  }
+
+  if (pattern === 'bomb') {
+    const range = SPECIAL_RANGES.bomb;
+    let impactTile: TilePos | null = null;
+    for (let forward = 1; forward <= range; forward++) {
+      const tile = offsetTile(origin, dir, forward, 0);
+      if (!isWalkable(map, tile.x, tile.y)) break;
+      impactTile = tile;
+      if (wildAt(wilds, tile.x, tile.y)) break;
+    }
+    if (!impactTile) return targets;
+    const nearby = wilds
+      .map((wild) => ({
+        wild,
+        dist: Math.abs(wild.x - impactTile!.x) + Math.abs(wild.y - impactTile!.y),
+      }))
+      .filter(({ dist }) => dist <= 2)
+      .sort((a, b) => a.dist - b.dist);
+    for (const { wild } of nearby) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'volley') {
+    const range = SPECIAL_RANGES.volley;
+    const lanes = [0, -1, 1];
+    const perLane: Array<TargetableWild[]> = lanes.map(() => []);
+    for (const [index, side] of lanes.entries()) {
+      for (let forward = 1; forward <= range; forward++) {
+        const tile = offsetTile(origin, dir, forward, side);
+        if (!isWalkable(map, tile.x, tile.y)) break;
+        const wild = wildAt(wilds, tile.x, tile.y);
+        if (wild) perLane[index]!.push(wild);
+      }
+    }
+    for (let forward = 0; forward < range; forward++) {
+      for (const lane of perLane) {
+        if (lane[forward]) add(lane[forward]);
+      }
+    }
+    return targets;
+  }
+
+  if (pattern === 'ricochet') {
+    const first = firstWildInLine(origin, dir, map, wilds, SPECIAL_RANGES.ricochet);
+    if (!first) return targets;
+    add(first);
+    const bounce = wildsWithin(first, wilds, 4, new Set([first.id]))[0];
+    add(bounce);
+    return targets;
+  }
+
+  if (pattern === 'blast') {
+    const impact = firstWildInLine(origin, dir, map, wilds, SPECIAL_RANGES.blast);
+    if (!impact) return targets;
+    add(impact);
+    for (const wild of wildsWithin(impact, wilds, 2, new Set([impact.id]))) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'chain') {
+    const first = firstWildInLine(origin, dir, map, wilds, SPECIAL_RANGES.chain);
+    if (!first) return targets;
+    let current: TargetableWild = first;
+    add(current);
+    const hit = new Set<string>([current.id]);
+    while (targets.length < maxTargets) {
+      const next: TargetableWild | undefined = wildsWithin(current, wilds, 3, hit)[0];
+      if (!next) break;
+      add(next);
+      hit.add(next.id);
+      current = next;
+    }
+    return targets;
+  }
+
+  if (pattern === 'barrage') {
+    const range = SPECIAL_RANGES.barrage;
+    const candidates: Array<{ wild: TargetableWild; score: number }> = [];
+    for (let forward = 1; forward <= range; forward++) {
+      const maxSide = forward <= 1 ? 1 : 2;
+      for (let side = -maxSide; side <= maxSide; side++) {
+        const tile = offsetTile(origin, dir, forward, side);
+        if (!isWalkable(map, tile.x, tile.y)) continue;
+        const wild = wildAt(wilds, tile.x, tile.y);
+        if (wild) candidates.push({ wild, score: forward * 10 + Math.abs(side) });
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score);
+    for (const candidate of candidates) add(candidate.wild);
     return targets;
   }
 

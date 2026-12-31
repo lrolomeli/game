@@ -1,4 +1,4 @@
-import { getSkill, skillsForRole } from '../content/skills';
+import { getSkill, skillDisplayName, skillsForRole } from '../content/skills';
 import type { PlayerProfile, RoleId, SkillDef, SpecialAttackPattern, WeaponId } from '../types';
 import { playerMaxHp } from './progression';
 
@@ -11,6 +11,15 @@ export interface PassiveTotals {
   cooldownReduction: number;
   captureBonus: number;
   healingReceived: number;
+  damageReduction: number;
+  healPower: number;
+  attackSpeed: number;
+  critDamage: number;
+  skillPower: number;
+  thornsPower: number;
+  evasion: number;
+  summonPower: number;
+  lifesteal: number;
 }
 
 export interface SkillProfileSlice {
@@ -26,18 +35,7 @@ export function skillRank(profile: { skills: Record<string, number> }, skillId: 
 }
 
 /** Enfriamiento de una habilidad según su rango (antes de reducciones pasivas). */
-/** Habilidades que conservan enfriamiento; el resto puede usarse continuamente. */
-const COOLDOWN_SKILL_IDS = new Set([
-  'resurreccion',
-  'llamado-de-la-manada',
-  'lanza-solar',
-  'onda-sismica',
-  'vortice-abisal',
-  'devastacion-total',
-]);
-
 export function skillCooldownMs(def: SkillDef, rank: number): number {
-  if (def.kind === 'active' && !COOLDOWN_SKILL_IDS.has(def.id)) return 0;
   const idx = Math.max(0, Math.min(def.maxRank, Math.floor(rank)) - 1);
   if (def.cooldownByRank && def.cooldownByRank.length > 0) {
     return def.cooldownByRank[Math.min(idx, def.cooldownByRank.length - 1)];
@@ -66,8 +64,18 @@ export function passiveTotals(profile: { role: RoleId; skills: Record<string, nu
     cooldownReduction: 0,
     captureBonus: 0,
     healingReceived: 0,
+    damageReduction: 0,
+    healPower: 0,
+    attackSpeed: 0,
+    critDamage: 0,
+    skillPower: 0,
+    thornsPower: 0,
+    evasion: 0,
+    summonPower: 0,
+    lifesteal: 0,
   };
   for (const def of skillsForRole(profile.role)) {
+    if (def.kind !== 'passive') continue;
     const rank = skillRank(profile, def.id);
     if (rank <= 0) continue;
     for (const effect of def.effects) {
@@ -88,12 +96,43 @@ export function passiveTotals(profile: { role: RoleId; skills: Record<string, nu
         case 'healing_received':
           totals.healingReceived += value;
           break;
+        case 'damage_reduction':
+          totals.damageReduction += value;
+          break;
+        case 'heal_power':
+          totals.healPower += value;
+          break;
+        case 'attack_speed':
+          totals.attackSpeed += value;
+          break;
+        case 'crit_damage':
+          totals.critDamage += value;
+          break;
+        case 'skill_power':
+          totals.skillPower += value;
+          break;
+        case 'thorns_power':
+          totals.thornsPower += value;
+          break;
+        case 'evasion':
+          totals.evasion += value;
+          break;
+        case 'summon_power':
+          totals.summonPower += value;
+          break;
+        case 'lifesteal':
+          totals.lifesteal += value;
+          break;
         default:
           break;
       }
     }
   }
   totals.cooldownReduction = Math.min(0.6, totals.cooldownReduction);
+  totals.damageReduction = Math.min(0.75, totals.damageReduction);
+  totals.evasion = Math.min(0.6, totals.evasion);
+  totals.lifesteal = Math.min(0.5, totals.lifesteal);
+  totals.attackSpeed = Math.min(1.5, totals.attackSpeed);
   return totals;
 }
 
@@ -162,18 +201,19 @@ export function canLearnSkill(
     return { ok: false, code: 'WRONG_CLASS', message: 'Esa habilidad pertenece a otro rol y tu rol es permanente.' };
   }
   const current = skillRank(profile, skillId);
+  const displayName = skillDisplayName(skill, profile.role);
   if (profile.level < skill.unlockLevel) {
     return {
       ok: false,
       code: 'LEVEL_TOO_LOW',
-      message: `Alcanza el nivel ${skill.unlockLevel} para aprender «${skill.name}».`,
+      message: `Alcanza el nivel ${skill.unlockLevel} para aprender «${displayName}».`,
     };
   }
   if (current >= skill.maxRank) {
     return {
       ok: false,
       code: 'MAX_RANK',
-      message: `«${skill.name}» ya está en su rango máximo (${skill.maxRank}).`,
+      message: `«${displayName}» ya está en su rango máximo (${skill.maxRank}).`,
     };
   }
   if (profile.skillPoints < 1) {
@@ -212,9 +252,22 @@ const PATTERN_LABEL: Record<SpecialAttackPattern, string> = {
   vision: 'Golpea a todos los enemigos visibles en tu rango de visión',
   front1: 'Golpe instantáneo al objetivo de delante',
   line1: 'Disparo instantáneo en línea',
-  line_pierce4: 'Atraviesa hasta 4 enemigos en línea',
+  line_pierce4: 'Atraviesa hasta 5 enemigos en línea',
   splash_line: 'Impacto explosivo + enemigos adyacentes',
-  cone4: 'Abanico de hasta 4 objetivos',
+  cone4: 'Abanico de hasta 5 objetivos',
+  arc3: 'Tajo en arco corto hasta 3 objetivos',
+  volley: 'Carril ancho que atraviesa hasta 4 objetivos',
+  ricochet: 'Disparo que rebota a un objetivo cercano',
+  blast: 'Impacto que estalla en radio de 2 casillas',
+  chain: 'Relámpago que salta entre hasta 6 objetivos',
+  cross: 'Constelación en cruz alrededor del héroe',
+  nova: 'Estallido en radio de 4 casillas',
+  barrage: 'Abanico amplio hasta 6 objetivos',
+  supernova: 'Explosión en radio de 5 casillas',
+  blades: 'Abanico de cuchillas de 3 casillas hasta 8 objetivos',
+  smite: 'Rayo sobre el enemigo más cercano en 6 casillas',
+  halo: 'Aureola que daña en radio 3 casillas',
+  bomb: 'Flecha explosiva que estalla en radio 2 casillas',
 };
 
 function mult(value: number): string {
@@ -230,41 +283,91 @@ function secs(ms: number | undefined): string {
 }
 
 /** Resumen legible de los efectos de una habilidad en un rango concreto. */
-export function skillEffectsText(def: SkillDef, rank: number): string {
+export function skillEffectsText(def: SkillDef, rank: number, role?: RoleId | null): string {
   const idx = Math.max(0, Math.min(def.maxRank, Math.floor(rank)) - 1);
   const parts: string[] = [];
+  if (def.id === 'ataque-multiple') {
+    const value = skillEffectValue(def, 'special_attack', rank) ?? 1;
+    const dmg = `(${mult(value)})`;
+    switch (role) {
+      case 'warrior':
+        return `Barrido circular radio 3 · provoca 2,5 s · hasta 6 objetivos ${dmg}`;
+      case 'cleric':
+        return `Aureola radio 3 · hasta 6 objetivos · cura 15 % del daño ${dmg}`;
+      case 'assassin':
+        return `Estrellas a 5 casillas · hasta 4 objetivos ${dmg}`;
+      case 'sorcerer':
+        return `Rayo en línea 7 · ramifica en radio 3 del impacto · envenena 5 s (25 %/s) · hasta 6 objetivos ${dmg}`;
+      case 'archer':
+        return `Flecha explosiva en radio 2 · hasta 6 objetivos ${dmg}`;
+      case 'gunslinger':
+        return `Disparos en cruz · alcance 6 · hasta 6 objetivos ${dmg}`;
+      case 'summoner':
+        return `Espíritus en radio 4 y radio 2 de tus invocaciones · hasta 6 objetivos ${dmg}`;
+      default:
+        return `Área de radio 3 · hasta 6 objetivos ${dmg}`;
+    }
+  }
   for (const effect of def.effects) {
     const value = effect.values[Math.min(idx, effect.values.length - 1)] ?? 0;
+    const dur = effect.durationMs && effect.durationMs > 0 ? ` durante ${secs(effect.durationMs)}` : '';
     switch (effect.kind) {
       case 'haste':
-        parts.push(`Velocidad ${mult(value)} durante ${secs(effect.durationMs)}`);
+        parts.push(`Velocidad ${mult(value)}${dur}`);
         break;
       case 'heal_over_time':
-        parts.push(`+${value} HP/s durante ${secs(effect.durationMs)}`);
+        parts.push(`+${value} HP/s${dur}`);
         break;
       case 'mana_regen':
-        parts.push(`+${value} maná/s durante ${secs(effect.durationMs)}`);
+        parts.push(`+${value} maná/s${dur}`);
         break;
       case 'xp_bonus':
-        parts.push(`+${pct(value)} XP durante ${secs(effect.durationMs)}`);
+        parts.push(`+${pct(value)} XP${dur}`);
         break;
       case 'damage_buff':
-        parts.push(`Daño ${mult(value)} durante ${secs(effect.durationMs)}`);
+        parts.push(`Daño ${mult(value)}${dur}`);
         break;
       case 'shield':
-        parts.push(`Escudo de ${value} de absorción durante ${secs(effect.durationMs)}`);
+        parts.push(`Escudo de ${value} de absorción${dur}`);
         break;
       case 'damage_reduction':
-        parts.push(`−${pct(value)} daño recibido durante ${secs(effect.durationMs)}`);
+        parts.push(`−${pct(value)} daño recibido${dur}`);
+        break;
+      case 'attack_speed':
+        parts.push(`+${pct(value)} velocidad de ataque${dur}`);
+        break;
+      case 'evasion':
+        parts.push(`+${pct(value)} probabilidad de esquivar${dur}`);
+        break;
+      case 'crit_chance':
+        parts.push(`+${pct(value)} probabilidad de crítico${dur}`);
+        break;
+      case 'crit_damage':
+        parts.push(`+${pct(value)} daño crítico${dur}`);
+        break;
+      case 'spell_power':
+        parts.push(`Daño de habilidad ${mult(value)}${dur}`);
+        break;
+      case 'spell_crit':
+        parts.push(`+${pct(value)} crítico de habilidad${dur}`);
+        break;
+      case 'thorns':
+        parts.push(`Refleja ${pct(value)} del daño recibido${dur}`);
+        break;
+      case 'lifesteal':
+        parts.push(`+${pct(value)} robo de vida${dur}`);
+        break;
+      case 'healing_received':
+        parts.push(`+${pct(value)} curación recibida${dur}`);
         break;
       case 'special_attack':
         parts.push(`${PATTERN_LABEL[effect.pattern ?? 'front1']} (${mult(value)})`);
         break;
       case 'taunt':
-        parts.push(`Provoca en radio ${value} casillas durante ${secs(effect.durationMs)}`);
+        parts.push(`Provoca en radio ${value} casillas${dur}`);
         break;
       case 'summon':
-        parts.push(`Invoca un espíritu animal (poder ${mult(value)}) durante ${secs(effect.durationMs)}`);
+        parts.push(`Invoca un espíritu animal (poder ${mult(value)})${dur}`);
         break;
       case 'revive':
         parts.push(`Revive a un aliado caído con ${pct(value)} de su vida máxima`);
@@ -281,8 +384,23 @@ export function skillEffectsText(def: SkillDef, rank: number): string {
       case 'capture_bonus':
         parts.push(`+${pct(value)} probabilidad de captura`);
         break;
-      case 'healing_received':
-        parts.push(`+${pct(value)} curación recibida`);
+      case 'heal_power':
+        parts.push(`+${pct(value)} curación realizada`);
+        break;
+      case 'skill_power':
+        parts.push(`+${pct(value)} daño de habilidad`);
+        break;
+      case 'thorns_power':
+        parts.push(`+${pct(value)} daño reflejado`);
+        break;
+      case 'summon_power':
+        parts.push(`+${pct(value)} poder de invocación`);
+        break;
+      case 'freeze':
+        parts.push(`Detiene ${secs(effect.durationMs)} en radio ${value}`);
+        break;
+      case 'poison':
+        parts.push(`Envenena ${secs(effect.durationMs)} (${Math.round(value * 100)} % de daño por segundo)`);
         break;
       default:
         break;
@@ -301,9 +419,10 @@ export function canCastSkill(
   const skill = skillsForRole(profile.role).find((s) => s.id === skillId);
   if (!skill) return { ok: false, code: 'WRONG_CLASS', message: 'Esa habilidad no pertenece a tu rol.' };
   const rank = skillRank(profile, skillId);
-  if (rank < 1) return { ok: false, code: 'NOT_LEARNED', message: `Primero aprende «${skill.name}» en Habilidades (K).` };
+  const displayName = skillDisplayName(skill, profile.role);
+  if (rank < 1) return { ok: false, code: 'NOT_LEARNED', message: `Primero aprende «${displayName}» en Habilidades (K).` };
   if (skill.kind !== 'active') {
-    return { ok: false, code: 'PASSIVE_SKILL', message: `«${skill.name}» es pasiva y actúa siempre que esté aprendida.` };
+    return { ok: false, code: 'PASSIVE_SKILL', message: `«${displayName}» es pasiva y actúa siempre que esté aprendida.` };
   }
   return { ok: true, skill, rank };
 }

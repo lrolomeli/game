@@ -15,8 +15,6 @@ export const SECONDARY_ATTACK_LEVEL = 30;
 export const SECONDARY_ATTACK_COOLDOWN_MS = 0;
 export const SECONDARY_ATTACK_DAMAGE_MULT = 1.15;
 export const SECONDARY_ATTACK_MAX_TARGETS = 6;
-/** Magia ilimitada por ahora; cuando se limite, maxMana será un valor menor. */
-export const MANA_UNLIMITED = 999_999;
 export const SECONDARY_ATTACK_MANA_COST = 15;
 export const ATTACK_SKILL_MAX_RANK = 20;
 
@@ -26,6 +24,15 @@ export const MAX_POTIONS = 99;
 export const POTION_PACKS: readonly { quantity: number; cost: number }[] = [
   { quantity: 1, cost: 30 },
   { quantity: 5, cost: 130 },
+];
+
+/** Pociones de maná: restauran un porcentaje del maná máximo de la clase. */
+export const MANA_POTION_RESTORE_PERCENT = 0.35;
+export const MANA_POTION_MIN_RESTORE = 15;
+export const MAX_MANA_POTIONS = 99;
+export const MANA_POTION_PACKS: readonly { quantity: number; cost: number }[] = [
+  { quantity: 1, cost: 32 },
+  { quantity: 5, cost: 140 },
 ];
 export const MAX_RETURN_MAPS = 99;
 export const RETURN_MAP_PACKS: readonly { quantity: number; cost: number }[] = [

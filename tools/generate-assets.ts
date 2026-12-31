@@ -1606,7 +1606,7 @@ function drawBurbujin(): PNG {
  * ICONOS DE ARMA Y EFECTOS
  * ========================================================================== */
 
-function makeWeaponIcon(id: 'sword' | 'knife' | 'wand' | 'bow' | 'gun' | 'stars'): PNG {
+function makeWeaponIcon(id: 'sword' | 'knife' | 'stars' | 'wand' | 'bow' | 'gun' | 'grimoire'): PNG {
   const img = makeImage(20, 20);
   const dark = rgb('#2a2230');
   const steel = rgb('#d9e2ec');
@@ -1678,6 +1678,21 @@ function makeWeaponIcon(id: 'sword' | 'knife' | 'wand' | 'bow' | 'gun' | 'stars'
     rect(img, 9, 15, 2, 2, rgb('#3a2a25'));
     rect(img, 11, 11, 2, 3, dark);
     put(img, 12, 12, gold);
+  } else if (id === 'grimoire') {
+    // Grimorio de tapas oscuras con páginas y un espíritu cian.
+    rect(img, 4, 4, 12, 14, dark);
+    rect(img, 5, 5, 10, 11, rgb('#5b4a7a'));
+    rect(img, 6, 6, 9, 9, rgb('#d9c9a8'));
+    rect(img, 6, 6, 8, 1, rgb('#fff4d8'));
+    rect(img, 4, 4, 2, 14, rgb('#3d3157'));
+    rect(img, 5, 15, 10, 2, rgb('#d9e2ec'));
+    put(img, 6, 16, rgb('#9aa4b0'));
+    put(img, 13, 16, rgb('#9aa4b0'));
+    ellipse(img, 10.5, 10, 3.2, 3.2, dark);
+    ellipse(img, 10.5, 10, 2.3, 2.3, rgb('#5fc8e8'));
+    ellipse(img, 10.5, 10, 1.1, 1.1, rgb('#e8fbff'));
+    put(img, 14, 7, rgb('#ffe17a'));
+    put(img, 7, 13, rgb('#ffe17a'));
   } else {
     const star = (cx: number, cy: number, r: number, color: RGBA, core: RGBA): void => {
       ellipse(img, cx, cy, r, r, color);
@@ -1793,7 +1808,7 @@ generatedFiles.push('berry_full.png');
 save('berry_empty.png', makeBerry(false));
 generatedFiles.push('berry_empty.png');
 
-for (const id of ['sword', 'knife', 'wand', 'bow', 'gun', 'stars'] as const) {
+for (const id of ['sword', 'knife', 'stars', 'wand', 'bow', 'gun', 'grimoire'] as const) {
   const fileName = `weapon_${id}.png`;
   save(fileName, makeWeaponIcon(id));
   generatedFiles.push(fileName);

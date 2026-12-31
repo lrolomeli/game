@@ -1,6 +1,15 @@
 import { getMapList } from '../content/maps';
 import { QUESTS } from '../content/quests';
-import { MAX_PLAYER_LEVEL, POTION_HEAL_PERCENT, POTION_MIN_HEAL, SECONDARY_ATTACK_LEVEL } from '../rules';
+import { getSkill, skillDisplayName } from '../content/skills';
+import {
+  MANA_POTION_MIN_RESTORE,
+  MANA_POTION_RESTORE_PERCENT,
+  MAX_PLAYER_LEVEL,
+  POTION_HEAL_PERCENT,
+  POTION_MIN_HEAL,
+  SECONDARY_ATTACK_LEVEL,
+} from '../rules';
+import type { RoleId } from '../types';
 
 export const PLAYER_BASE_HP = 40;
 export const PLAYER_HP_PER_LEVEL = 10;
@@ -21,6 +30,11 @@ export function playerXpToNext(level: number): number {
 /** Curación de una poción (porcentaje de vida máxima, con mínimo). */
 export function potionHealAmount(maxHp: number): number {
   return Math.max(POTION_MIN_HEAL, Math.round(Math.max(1, maxHp) * POTION_HEAL_PERCENT));
+}
+
+/** Maná que restaura una poción según el maná máximo de la clase. */
+export function manaPotionRestoreAmount(maxMana: number): number {
+  return Math.max(MANA_POTION_MIN_RESTORE, Math.round(Math.max(1, maxMana) * MANA_POTION_RESTORE_PERCENT));
 }
 
 /** Probabilidad de que un salvaje suelte una poción al ser derrotado o capturado. */
@@ -110,7 +124,7 @@ export function unlocksAtLevel(level: number): LevelUnlocks {
 }
 
 /** Avisos legibles para mostrar al subir de nivel. */
-export function unlockNotices(level: number): string[] {
+export function unlockNotices(level: number, role?: RoleId | null): string[] {
   const unlocks = unlocksAtLevel(level);
   const notices: string[] = [];
   for (const map of unlocks.maps) notices.push(`Nuevo mapa desbloqueado: ${map}. Encuentra su forja para mejorar tu arma.`);
@@ -118,7 +132,9 @@ export function unlockNotices(level: number): string[] {
     notices.push(`Nuevas misiones disponibles en el diario: ${unlocks.quests.join(', ')}.`);
   }
   if (level === SECONDARY_ATTACK_LEVEL) {
-    notices.push('¡Nuevo ataque secundario desbloqueado! Pulsa R para golpear a varios animales a la vez.');
+    const secondary = getSkill('ataque-multiple');
+    const name = secondary ? skillDisplayName(secondary, role) : 'Ataque Múltiple';
+    notices.push(`¡Nuevo ataque desbloqueado: «${name}»! Pulsa R para usar tu ataque múltiple.`);
   }
   return notices;
 }

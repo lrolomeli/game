@@ -6,6 +6,7 @@ import type {
   DungeonResultSummary,
   DungeonStateSnapshot,
   WorldPortalSnapshot,
+  EnemyStatusKind,
   FriendInfo,
   Gender,
   InstantEffectKind,
@@ -53,11 +54,13 @@ export type ClientMessage =
   | { type: 'node:collect'; nodeId: string }
   | { type: 'heal:request' }
   | { type: 'potion:use' }
+  | { type: 'mana-potion:use' }
   | { type: 'return:useMap' }
   | { type: 'quest:accept'; questId: string }
   | { type: 'quest:claim'; questId: string }
   | { type: 'shop:buyBalls'; quantity: number }
   | { type: 'shop:buyPotions'; quantity: number }
+  | { type: 'shop:buyManaPotions'; quantity: number }
   | { type: 'shop:buyMaps'; quantity: number }
   | { type: 'shop:buyRevives'; quantity: number }
   | { type: 'weapon:upgrade' }
@@ -77,6 +80,7 @@ export type ClientMessage =
   | { type: 'admin:killAll' }
   | { type: 'admin:teleport'; mapId: string }
   | { type: 'admin:heal' }
+  | { type: 'admin:mana' }
   | { type: 'admin:resources' };
 
 /* ----------------------------- Servidor -> Cliente ----------------------------- */
@@ -114,6 +118,8 @@ export interface PlayerHurtMessage {
   damage: number;
   absorbed: number;
   hp: number;
+  /** El ataque fue esquivado por completo. */
+  evaded?: boolean;
 }
 
 export interface CaptureResultMessage {
@@ -149,13 +155,15 @@ export interface AbilityCastMessage {
   playerId: string;
   skillId: string;
   dir?: Direction;
-  kind?: ActiveEffectKind | InstantEffectKind;
+  kind?: ActiveEffectKind | InstantEffectKind | EnemyStatusKind;
   hits?: AttackHit[];
   heal?: number;
   shield?: number;
   haste?: number;
   damageBuff?: number;
   damageReduction?: number;
+  /** Valor genérico del efecto activo aplicado (velocidad de ataque, crítico, curación…). */
+  effectValue?: number;
   durationMs?: number;
   pattern?: SpecialAttackPattern;
   color?: string;
@@ -299,6 +307,9 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'potion:use':
       return { type: 'potion:use' };
 
+    case 'mana-potion:use':
+      return { type: 'mana-potion:use' };
+
     case 'return:useMap':
       return { type: 'return:useMap' };
 
@@ -317,6 +328,10 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'shop:buyPotions':
       if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
       return { type: 'shop:buyPotions', quantity: input.quantity };
+
+    case 'shop:buyManaPotions':
+      if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
+      return { type: 'shop:buyManaPotions', quantity: input.quantity };
 
     case 'shop:buyMaps':
       if (!isInt(input.quantity) || input.quantity < 1 || input.quantity > 5) return null;
@@ -399,6 +414,9 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
 
     case 'admin:heal':
       return { type: 'admin:heal' };
+
+    case 'admin:mana':
+      return { type: 'admin:mana' };
 
     case 'admin:resources':
       return { type: 'admin:resources' };

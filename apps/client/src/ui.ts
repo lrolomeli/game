@@ -7,12 +7,13 @@ import {
   ROLES,
   ROLE_IDS,
   ROLE_SKILLS,
+  roleMaxMana,
   roleWeapon,
   MAPS,
-  MANA_UNLIMITED,
   MAX_TEAM_SIZE,
   MAX_WEAPON_LEVEL,
   POTION_PACKS,
+  MANA_POTION_PACKS,
   RETURN_MAP_PACKS,
   REVIVE_ITEM_PACKS,
   QUESTS,
@@ -35,7 +36,10 @@ import {
   passiveTotals,
   questBoard,
   playerXpToNext,
+  manaPotionRestoreAmount,
   skillCooldownMs,
+  skillDescription,
+  skillDisplayName,
   skillEffectsText,
   skillManaCost,
   spentSkillPoints,
@@ -86,9 +90,11 @@ export interface UIActions {
   onReviveCreature: (creatureId: string) => void;
   onBuyBalls: (quantity: number) => void;
   onBuyPotions: (quantity: number) => void;
+  onBuyManaPotions: (quantity: number) => void;
   onBuyMaps: (quantity: number) => void;
   onBuyRevives: (quantity: number) => void;
   onUsePotion: () => void;
+  onUseManaPotion: () => void;
   onUseReturnMap: () => void;
   onUpgradeWeapon: () => void;
   onSkillLearn: (skillId: string) => void;
@@ -106,6 +112,7 @@ export interface UIActions {
   onAdminKillAll: () => void;
   onAdminTeleport: (mapId: string) => void;
   onAdminHeal: () => void;
+  onAdminMana: () => void;
   onAdminResources: () => void;
   onDungeonEnter: (dungeonId: string) => void;
   onKeybindsChanged: (binds: Record<string, string>) => void;
@@ -155,6 +162,7 @@ const LAST_NAME_KEY = 'raiz-name';
 const LAST_CHANNEL_KEY = 'raiz-channel';
 const SESSION_KEY = 'raiz-session';
 const KNOWN_ACCOUNT_KEY = 'raiz-known-account';
+const TEAM_COLLAPSED_KEY = 'raiz-team-collapsed';
 
 function escapeHtml(value: string): string {
   return value
@@ -251,7 +259,7 @@ const MUSIC_WIDGET = (prefix: string): string => `
 `;
 
 const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
-  <section class="top-chip location-chip">
+  <section class="top-chip location-chip" title="Ubicación y canal">
     <div id="loc-name" class="loc-name">—</div>
     <div class="sub"><span id="loc-channel">Canal 1</span> · <span id="online-count">1 en línea</span></div>
   </section>
@@ -264,32 +272,46 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
           <img id="char-weapon-icon" alt="" /><span id="char-weapon-name">Espada</span><span id="char-weapon-level" class="lv">Nv. 1</span>
         </span>
       </div>
-      <div class="stat-row"><span class="stat-label">HP</span><div class="bar hp"><span id="char-hp-fill"></span></div><span id="char-hp-text" class="stat-num">40/40</span></div>
-      <div class="stat-row"><span class="stat-label xp">XP</span><div class="bar xp"><span id="char-xp-fill"></span></div><span id="char-xp-text" class="stat-num">0/100</span></div>
+      <div class="char-bars">
+        <div class="stat-row"><span class="stat-label">HP</span><div class="bar hp"><span id="char-hp-fill"></span></div><span id="char-hp-text" class="stat-num">40/40</span></div>
+        <div class="stat-row"><span class="stat-label mp">MP</span><div class="bar mana"><span id="char-mana-fill"></span></div><span id="char-mana-text" class="stat-num">50/50</span></div>
+        <div class="stat-row"><span class="stat-label xp">XP</span><div class="bar xp"><span id="char-xp-fill"></span></div><span id="char-xp-text" class="stat-num">0/100</span></div>
+      </div>
     </div>
     <div class="char-resources">
       <span class="wallet-item" title="Monedas"><span class="coin" aria-hidden="true"></span><span id="money-text">0</span></span>
       <span class="wallet-item" title="Animabolas"><span class="ball-icon" aria-hidden="true"></span><span id="balls-text">12</span></span>
       <button type="button" class="wallet-item potion-item" id="use-potion-btn" title="Usar poción (H)"><span class="potion-icon" aria-hidden="true">+</span><span id="potion-text">0</span></button>
+      <button type="button" class="wallet-item potion-item mana-potion-item" id="use-mana-potion-btn" title="Usar poción de maná (V)"><span class="mana-potion-icon" aria-hidden="true">M</span><span id="mana-potion-text">0</span></button>
       <span class="wallet-item" title="Esencias de caza"><span class="essence-icon" aria-hidden="true">✦</span><span id="essence-text">0</span></span>
-      <span class="wallet-item" title="Magia"><span class="mana-icon" aria-hidden="true">M</span><span id="mana-text">∞</span></span>
+      <span class="wallet-item" title="Maná (poción: V)"><span class="mana-icon" aria-hidden="true">M</span><span id="mana-text">50/50</span></span>
     </div>
   </section>
   <div class="top-actions">
-    <button type="button" id="open-friends-btn" class="btn diary-btn" title="Abrir lista de amigos (F)"><span id="friends-label">Amigos</span><kbd>F</kbd></button>
-    <button type="button" id="open-worldmap-btn" class="btn diary-btn" title="Abrir mapa del mundo (G)"><span>Mapa</span><kbd>G</kbd></button>
-    <button type="button" id="open-skills-btn" class="btn diary-btn skills-btn" title="Abrir habilidades (K)"><span id="skills-label">Habilidades</span><span id="skills-badge" class="btn-badge hidden">1</span><kbd>K</kbd></button>
-    <button type="button" id="open-diary-btn" class="btn diary-btn" title="Abrir diario de misiones (Q)"><span id="diary-label">Misiones (0)</span><kbd>Q</kbd></button>
-    <button type="button" id="open-admin-btn" class="btn small admin-btn hidden" title="Panel de administrador">Admin</button>
-    <button type="button" id="logout-btn" class="btn small logout-btn" title="Cerrar sesión y volver al inicio">Salir</button>
-    <section class="top-chip music-box" aria-label="Música">
-      <div class="music-head">
-        <span class="music-note">♪</span><span data-music-title class="music-title">—</span>
-        <button type="button" data-music-mute class="mute-btn" title="Silenciar música (M)" aria-pressed="false">MUTE</button>
+    <div class="top-buttons">
+      <button type="button" id="open-friends-btn" class="btn diary-btn" title="Abrir lista de amigos (F)"><span id="friends-label">Amigos</span><kbd>F</kbd></button>
+      <button type="button" id="open-worldmap-btn" class="btn diary-btn" title="Abrir mapa del mundo (G)"><span>Mapa</span><kbd>G</kbd></button>
+      <button type="button" id="open-skills-btn" class="btn diary-btn skills-btn" title="Abrir habilidades (K)"><span id="skills-label">Habilidades</span><span id="skills-badge" class="btn-badge hidden">1</span><kbd>K</kbd></button>
+      <button type="button" id="open-diary-btn" class="btn diary-btn" title="Abrir diario de misiones (Q)"><span id="diary-label">Misiones (0)</span><kbd>Q</kbd></button>
+    </div>
+    <div class="hud-popover-anchor">
+      <button type="button" class="hud-icon-btn" data-toggle-popover="music-popover" title="Música y volumen" aria-label="Música y volumen" aria-expanded="false">♪</button>
+      <section id="music-popover" class="top-chip music-box hud-popover hidden" aria-label="Música">
+        <div class="music-head">
+          <span class="music-note">♪</span><span data-music-title class="music-title">—</span>
+          <button type="button" data-music-mute class="mute-btn" title="Silenciar música (M)" aria-pressed="false">MUTE</button>
+        </div>
+        <div data-music-status class="music-status">Toca para activar la música</div>
+        <div class="music-volume"><span>VOL</span><input data-music-volume type="range" min="0" max="100" step="1" value="55" aria-label="Volumen de música" /></div>
+      </section>
+    </div>
+    <div class="hud-popover-anchor">
+      <button type="button" class="hud-icon-btn" data-toggle-popover="hud-menu-popover" title="Más opciones" aria-label="Más opciones" aria-expanded="false">⋯</button>
+      <div id="hud-menu-popover" class="hud-popover hud-menu hidden">
+        <button type="button" id="open-admin-btn" class="btn small admin-btn hidden" title="Panel de administrador">Admin</button>
+        <button type="button" id="logout-btn" class="btn small logout-btn" title="Cerrar sesión y volver al inicio">Salir</button>
       </div>
-      <div data-music-status class="music-status">Toca para activar la música</div>
-      <div class="music-volume"><span>VOL</span><input data-music-volume type="range" min="0" max="100" step="1" value="55" aria-label="Volumen de música" /></div>
-    </section>
+    </div>
   </div>
 </div>
 
@@ -320,14 +342,20 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
 </div>
 
 <div id="hud-bottom" class="hud-bottom hidden">
-  <div id="team-dock" class="team-dock" role="group" aria-label="Equipo activo"></div>
+  <div class="team-dock-wrap">
+    <button type="button" class="hud-mini-btn team-toggle" data-toggle-team title="Mostrar u ocultar equipo" aria-label="Mostrar u ocultar equipo" aria-expanded="true">Equipo</button>
+    <div id="team-dock" class="team-dock" role="group" aria-label="Equipo activo"></div>
+  </div>
   <div class="ability-dock">
     <div id="effect-chips" class="effect-chips empty" aria-live="polite"></div>
     <div id="action-bar" class="action-bar" role="group" aria-label="Habilidades del héroe"></div>
   </div>
-  <div id="controls-hint" class="controls-hint">
-    <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> moverse · <kbd>Espacio</kbd>/<kbd>J</kbd> atacar · <kbd>R</kbd> ataque múltiple (Nv. 30) · <kbd>E</kbd> interactuar</span>
-    <span><kbd>1</kbd>–<kbd>5</kbd> habilidades · <kbd>H</kbd> poción · <kbd>B</kbd> mochila · <kbd>Q</kbd> misiones</span>
+  <div class="hud-bottom-tools">
+    <button type="button" class="hud-mini-btn" data-toggle-popover="controls-hint" title="Mostrar controles" aria-label="Mostrar controles" aria-expanded="false">?</button>
+  </div>
+  <div id="controls-hint" class="controls-hint hud-popover hidden">
+    <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> moverse · <kbd>Espacio</kbd>/<kbd>J</kbd> atacar · <kbd>R</kbd> <span data-controls-secondary>Ataque Múltiple</span> (Nv. 30) · <kbd>E</kbd> interactuar</span>
+    <span><kbd>1</kbd>–<kbd>5</kbd> habilidades · <kbd>H</kbd> poción · <kbd>V</kbd> poción de maná · <kbd>B</kbd> mochila · <kbd>Q</kbd> misiones</span>
     <span><kbd>R</kbd>/<kbd>6</kbd>–<kbd>0</kbd>/<kbd>Z</kbd><kbd>X</kbd> ataques por nivel · <kbd>K</kbd> habilidades · <kbd>G</kbd> mapa · <kbd>Esc</kbd> cerrar</span>
   </div>
 </div>
@@ -654,6 +682,7 @@ export class GameUI {
     this.renderRoleOptions();
     this.prefillRegistration();
     this.bindEvents();
+    this.applyHudPrefs();
     this.applyRegistrationPreview();
   }
 
@@ -982,6 +1011,7 @@ export class GameUI {
     this.disconnected = false;
     this.modal = 'none';
     this.modalBusy = false;
+    this.closeHudPopovers();
     this.byId('hud-top').classList.add('hidden');
     this.byId('hud-bottom').classList.add('hidden');
     this.byId('notice-bar').classList.add('hidden');
@@ -997,6 +1027,17 @@ export class GameUI {
 
   private handleClick(event: Event): void {
     const target = event.target as HTMLElement;
+
+    const popoverTrigger = target.closest<HTMLElement>('[data-toggle-popover]');
+    if (popoverTrigger?.dataset.togglePopover) {
+      this.toggleHudPopover(popoverTrigger.dataset.togglePopover);
+      return;
+    }
+    if (target.closest('[data-toggle-team]')) {
+      this.toggleTeamDock();
+      return;
+    }
+    if (!target.closest('.hud-popover')) this.closeHudPopovers();
 
     const modeBtn = target.closest<HTMLElement>('[data-join-mode]');
     if (modeBtn?.dataset.joinMode === 'create' || modeBtn?.dataset.joinMode === 'login') {
@@ -1049,12 +1090,20 @@ export class GameUI {
       this.actions.onUsePotion();
       return;
     }
+    if (target.closest('[data-use-mana-potion]')) {
+      this.actions.onUseManaPotion();
+      return;
+    }
     if (target.closest('[data-use-return-map]')) {
       this.actions.onUseReturnMap();
       return;
     }
     if (target.closest('#use-potion-btn')) {
       this.actions.onUsePotion();
+      return;
+    }
+    if (target.closest('#use-mana-potion-btn')) {
+      this.actions.onUseManaPotion();
       return;
     }
     if (target.closest('#open-diary-btn')) {
@@ -1104,6 +1153,10 @@ export class GameUI {
     }
     if (target.closest('[data-admin-heal]')) {
       this.actions.onAdminHeal();
+      return;
+    }
+    if (target.closest('[data-admin-mana]')) {
+      this.actions.onAdminMana();
       return;
     }
     if (target.closest('[data-admin-resources]')) {
@@ -1251,6 +1304,15 @@ export class GameUI {
       this.actions.onBuyPotions(quantity);
       return;
     }
+    const buyManaPotionBtn = target.closest<HTMLElement>('[data-buy-mana-potions]');
+    if (buyManaPotionBtn) {
+      const quantity = Number(buyManaPotionBtn.dataset.buyManaPotions);
+      if (quantity !== 1 && quantity !== 5) return;
+      this.modalBusy = true;
+      this.renderOpenModal();
+      this.actions.onBuyManaPotions(quantity);
+      return;
+    }
     const buyMapBtn = target.closest<HTMLElement>('[data-buy-maps]');
     if (buyMapBtn) {
       const quantity = Number(buyMapBtn.dataset.buyMaps);
@@ -1325,6 +1387,12 @@ export class GameUI {
       return;
     }
     if (event.key === 'Escape') {
+      const openPopover = this.root.querySelector<HTMLElement>('.hud-popover:not(.hidden)');
+      if (openPopover) {
+        event.preventDefault();
+        this.closeHudPopovers();
+        return;
+      }
       if (
         this.modal === 'board' ||
         this.modal === 'backpack' ||
@@ -1375,6 +1443,11 @@ export class GameUI {
       if (this.modal === 'none') this.actions.onUsePotion();
       return;
     }
+    if (event.key === 'v' || event.key === 'V') {
+      event.preventDefault();
+      if (this.modal === 'none') this.actions.onUseManaPotion();
+      return;
+    }
     if (event.key === 'k' || event.key === 'K') {
       event.preventDefault();
       if (this.modal === 'skills') this.closeModal();
@@ -1395,6 +1468,7 @@ export class GameUI {
   }
 
   private applyModalVisibility(): void {
+    if (this.modal !== 'none') this.closeHudPopovers();
     this.byId('reveal-modal').classList.toggle('hidden', this.modal !== 'reveal');
     this.byId('board-modal').classList.toggle('hidden', this.modal !== 'board');
     this.byId('backpack-modal').classList.toggle('hidden', this.modal !== 'backpack');
@@ -1560,6 +1634,7 @@ export class GameUI {
           <button type="button" id="admin-god-btn" class="btn ${profile.adminGodMode ? 'primary' : ''} small">Modo Dios: ${profile.adminGodMode ? 'ACTIVADO' : 'desactivado'}</button>
           <button type="button" class="btn small" data-admin-kill>Matar todos los monstruos</button>
           <button type="button" class="btn small" data-admin-heal>Curar al máximo</button>
+          <button type="button" class="btn small" data-admin-mana>Restaurar maná</button>
           <button type="button" class="btn gold small" data-admin-resources>Dar recursos</button>
         </div>
       </section>`;
@@ -1810,6 +1885,7 @@ export class GameUI {
     this.chipSig = '';
     this.setJoinButtonsDisabled(false);
     this.byId('reg-error').textContent = '';
+    this.closeHudPopovers();
     this.byId('join-screen').classList.add('hidden');
     this.byId('hud-top').classList.remove('hidden');
     this.byId('hud-bottom').classList.remove('hidden');
@@ -2001,6 +2077,47 @@ export class GameUI {
 
   /* ---------------------------------- HUD ---------------------------------- */
 
+  private applyHudPrefs(): void {
+    const collapsed = readSetting(TEAM_COLLAPSED_KEY) === '1';
+    const dock = this.byId('team-dock');
+    dock.classList.toggle('team-collapsed', collapsed);
+    const button = this.root.querySelector<HTMLElement>('[data-toggle-team]');
+    button?.setAttribute('aria-expanded', String(!collapsed));
+    button?.classList.toggle('active', !collapsed);
+  }
+
+  private toggleTeamDock(): void {
+    const dock = this.byId('team-dock');
+    const collapsed = !dock.classList.contains('team-collapsed');
+    dock.classList.toggle('team-collapsed', collapsed);
+    writeSetting(TEAM_COLLAPSED_KEY, collapsed ? '1' : '0');
+    const button = this.root.querySelector<HTMLElement>('[data-toggle-team]');
+    button?.setAttribute('aria-expanded', String(!collapsed));
+    button?.classList.toggle('active', !collapsed);
+  }
+
+  private closeHudPopovers(): void {
+    this.root.querySelectorAll<HTMLElement>('.hud-popover').forEach((popover) => popover.classList.add('hidden'));
+    this.root.querySelectorAll<HTMLElement>('[data-toggle-popover]').forEach((trigger) => {
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.classList.remove('active');
+    });
+  }
+
+  private toggleHudPopover(id: string): void {
+    const popover = this.root.querySelector<HTMLElement>(`#${id}`);
+    if (!popover) return;
+    const willOpen = popover.classList.contains('hidden');
+    this.closeHudPopovers();
+    if (!willOpen) return;
+    popover.classList.remove('hidden');
+    this.root.querySelectorAll<HTMLElement>('[data-toggle-popover]').forEach((trigger) => {
+      const on = trigger.dataset.togglePopover === id;
+      trigger.setAttribute('aria-expanded', String(on));
+      trigger.classList.toggle('active', on);
+    });
+  }
+
   private renderHud(): void {
     const profile = this.profile;
     if (!profile) return;
@@ -2190,6 +2307,11 @@ export class GameUI {
     hpFill.style.width = `${pct(profile.hp, profile.maxHp)}%`;
     hpFill.className = hpClass(profile.hp, profile.maxHp);
     this.byId('char-hp-text').textContent = `${profile.hp}/${profile.maxHp}`;
+    const maxMana = profile.maxMana ?? roleMaxMana(profile.role, profile.level);
+    const mana = Math.max(0, Math.min(maxMana, profile.mana ?? maxMana));
+    const manaFill = this.byId('char-mana-fill');
+    manaFill.style.width = `${pct(mana, maxMana)}%`;
+    this.byId('char-mana-text').textContent = `${mana}/${maxMana}`;
     const xpNeed = playerXpToNext(profile.level);
     this.byId('char-xp-fill').style.width = `${Math.min(100, Math.round((profile.xp / xpNeed) * 100))}%`;
     this.byId('char-xp-text').textContent = `${profile.xp}/${xpNeed}`;
@@ -2205,10 +2327,13 @@ export class GameUI {
     this.byId('potion-text').textContent = String(profile.potions ?? 0);
     const potionButton = this.byId<HTMLButtonElement>('use-potion-btn');
     potionButton.classList.toggle('empty', (profile.potions ?? 0) < 1 || profile.hp >= profile.maxHp);
+    const manaPotions = profile.manaPotions ?? 0;
+    this.byId('mana-potion-text').textContent = String(manaPotions);
+    const manaPotionButton = this.byId<HTMLButtonElement>('use-mana-potion-btn');
+    manaPotionButton.classList.toggle('empty', manaPotions < 1 || mana >= maxMana);
+    manaPotionButton.title = `Usar poción de maná (V) · restaura ${manaPotionRestoreAmount(maxMana)}`;
     this.byId('essence-text').textContent = String(profile.essences);
-    const mana = profile.mana ?? MANA_UNLIMITED;
-    const maxMana = profile.maxMana ?? MANA_UNLIMITED;
-    this.byId('mana-text').textContent = maxMana >= MANA_UNLIMITED ? '∞' : `${mana}/${maxMana}`;
+    this.byId('mana-text').textContent = `${mana}/${maxMana}`;
   }
 
   private renderTeam(profile: PlayerProfile): void {
@@ -2273,6 +2398,11 @@ export class GameUI {
   /* ---------------------------------- Habilidades: barra, efectos y modal ---------------------------------- */
 
   private renderAbilities(profile: PlayerProfile): void {
+    const secondaryDef = getSkill('ataque-multiple');
+    const secondaryName = secondaryDef ? skillDisplayName(secondaryDef, profile.role) : 'Ataque Múltiple';
+    this.root.querySelectorAll<HTMLElement>('[data-controls-secondary]').forEach((el) => {
+      el.textContent = secondaryName;
+    });
     const bar = this.byId('action-bar');
     if (profile.weapon === 'basic') {
       bar.innerHTML = '<span class="empty-note">Aspirante: visita a la Maestra Eira (Nv. 3) para elegir clase y recibir tu vestimenta y arma.</span>';
@@ -2329,9 +2459,10 @@ export class GameUI {
       const activeNote = effect
         ? ` · Activo ${Math.ceil(effect.remainingMs / 1000)} s`
         : '';
+      const displayName = skillDisplayName(def, profile.role);
       slot.title = learned
-        ? `${def.name} (tecla ${key}) · ${skillEffectsText(def, rank)}${remaining > 0 ? ` · Recargando ${(remaining / 1000).toFixed(1)} s` : ''}${activeNote}`
-        : `${def.name} · Se aprende en el nivel ${def.unlockLevel} (Habilidades: K)`;
+        ? `${displayName} (tecla ${key}) · ${skillEffectsText(def, rank, profile.role)}${remaining > 0 ? ` · Recargando ${(remaining / 1000).toFixed(1)} s` : ''}${activeNote}`
+        : `${displayName} · Se aprende en el nivel ${def.unlockLevel} (Habilidades: K)`;
       slot.setAttribute('aria-disabled', String(!learned));
     });
     this.renderEffectChips(view);
@@ -2343,27 +2474,38 @@ export class GameUI {
     for (const effect of view.effects) {
       const def = getSkill(effect.skillId);
       const fallbackName = effect.skillId.startsWith('companion-') ? 'Escudo' : effect.kind;
-      const name = def?.name ?? fallbackName;
-      const icon =
-        effect.kind === 'haste'
-          ? '»'
-          : effect.kind === 'heal_over_time'
-            ? '✚'
-            : effect.kind === 'mana_regen'
-              ? 'M'
-              : effect.kind === 'xp_bonus'
-                ? 'XP'
-                : effect.kind === 'damage_buff'
-                  ? '✦'
-                  : '◈';
+      const name = def ? skillDisplayName(def, this.profile?.role) : fallbackName;
+      const iconByKind: Partial<Record<PlayerEffectState['kind'], string>> = {
+        haste: '»',
+        heal_over_time: '✚',
+        mana_regen: 'M',
+        xp_bonus: 'XP',
+        damage_buff: '✦',
+        shield: '◈',
+        damage_reduction: '⛨',
+        attack_speed: '⚡',
+        evasion: '≈',
+        crit_chance: '✧',
+        crit_damage: '✸',
+        spell_power: '✹',
+        spell_crit: '✧',
+        thorns: '✺',
+        lifesteal: '♥',
+        healing_received: '✚',
+      };
+      const icon = iconByKind[effect.kind] ?? '◈';
       const seconds = Math.ceil(effect.remainingMs / 1000);
       const value = effect.value.toFixed(2).replace('.', ',');
+      const pct = `${Math.round(effect.value * 100)}%`;
       let detail = `${seconds} s`;
       if (effect.kind === 'shield') detail = `${Math.round(effect.value)} · ${seconds} s`;
-      else if (effect.kind === 'haste' || effect.kind === 'damage_buff') detail = `×${value} · ${seconds} s`;
-      else if (effect.kind === 'heal_over_time' || effect.kind === 'mana_regen') detail = `+${effect.value}/s · ${seconds} s`;
-      else if (effect.kind === 'xp_bonus') detail = `+${Math.round(effect.value * 100)}% · ${seconds} s`;
-      else if (effect.kind === 'damage_reduction') detail = `-${Math.round(effect.value * 100)}% · ${seconds} s`;
+      else if (effect.kind === 'haste' || effect.kind === 'damage_buff' || effect.kind === 'spell_power') {
+        detail = `×${value} · ${seconds} s`;
+      } else if (effect.kind === 'heal_over_time' || effect.kind === 'mana_regen') {
+        detail = `+${effect.value}/s · ${seconds} s`;
+      } else if (effect.kind === 'xp_bonus') detail = `+${pct} · ${seconds} s`;
+      else if (effect.kind === 'damage_reduction') detail = `-${pct} · ${seconds} s`;
+      else detail = `+${pct} · ${seconds} s`;
       chips.push(
         `<span class="effect-chip kind-${effect.kind}"><b>${icon}</b> ${escapeHtml(name)} <em>${detail}</em></span>`,
       );
@@ -2403,11 +2545,11 @@ export class GameUI {
     }
     const nowLine =
       rank > 0
-        ? `<p class="skill-effect now"><b>Rango ${rank}:</b> ${escapeHtml(skillEffectsText(def, rank))}</p>`
+        ? `<p class="skill-effect now"><b>Rango ${rank}:</b> ${escapeHtml(skillEffectsText(def, rank, profile.role))}</p>`
         : '';
     const nextLine = maxed
       ? ''
-      : `<p class="skill-effect next"><b>${rank === 0 ? 'Rango 1' : `Rango ${nextRank}`}:</b> ${escapeHtml(skillEffectsText(def, nextRank))}</p>`;
+      : `<p class="skill-effect next"><b>${rank === 0 ? 'Rango 1' : `Rango ${nextRank}`}:</b> ${escapeHtml(skillEffectsText(def, nextRank, profile.role))}</p>`;
     const rankForCost = maxed ? def.maxRank : Math.max(1, rank + 1);
     const manaCostText = skillManaCost(def, rankForCost);
     const effectiveCooldown = def.kind === 'active' ? skillCooldownMs(def, rankForCost) : 0;
@@ -2421,12 +2563,12 @@ export class GameUI {
       <div class="skill-card-head">
         <span class="skill-icon">${escapeHtml(def.short)}</span>
         <div class="skill-title">
-          <h3>${escapeHtml(def.name)}</h3>
+          <h3>${escapeHtml(skillDisplayName(def, profile.role))}</h3>
           <span class="skill-kind">${kindLabel} · Nivel ${def.unlockLevel}</span>
         </div>
         <div class="skill-ranks" title="Rango ${rank}/${def.maxRank}">${pips}</div>
       </div>
-      <p class="skill-desc">${escapeHtml(def.description)}</p>
+      <p class="skill-desc">${escapeHtml(skillDescription(def, profile.role))}</p>
       ${nowLine}${nextLine}
       <div class="skill-card-foot">
         <span class="skill-cd">${cdLine}</span>
@@ -2462,6 +2604,15 @@ export class GameUI {
     if (totals.cooldownReduction > 0) passives.push(`−${Math.round(totals.cooldownReduction * 100)} % enfriamientos`);
     if (totals.captureBonus > 0) passives.push(`+${Math.round(totals.captureBonus * 100)} % captura`);
     if (totals.healingReceived > 0) passives.push(`+${Math.round(totals.healingReceived * 100)} % curación recibida`);
+    if (totals.damageReduction > 0) passives.push(`−${Math.round(totals.damageReduction * 100)} % daño recibido`);
+    if (totals.healPower > 0) passives.push(`+${Math.round(totals.healPower * 100)} % curación realizada`);
+    if (totals.attackSpeed > 0) passives.push(`+${Math.round(totals.attackSpeed * 100)} % velocidad de ataque`);
+    if (totals.critDamage > 0) passives.push(`+${Math.round(totals.critDamage * 100)} % daño crítico`);
+    if (totals.skillPower > 0) passives.push(`+${Math.round(totals.skillPower * 100)} % poder de habilidad`);
+    if (totals.thornsPower > 0) passives.push(`+${Math.round(totals.thornsPower * 100)} % daño reflejado`);
+    if (totals.evasion > 0) passives.push(`+${Math.round(totals.evasion * 100)} % esquiva`);
+    if (totals.summonPower > 0) passives.push(`+${Math.round(totals.summonPower * 100)} % poder de invocación`);
+    if (totals.lifesteal > 0) passives.push(`+${Math.round(totals.lifesteal * 100)} % robo de vida`);
     this.byId('skills-summary').innerHTML = `
       <div class="skills-summary-main">
         <span class="class-badge">
@@ -2969,7 +3120,7 @@ export class GameUI {
           <article class="party-row">
             <div class="party-row-main">
               <strong><img src="${weaponIcon(roleOption.weapon)}" alt="" style="width:18px;height:18px;vertical-align:middle" /> ${escapeHtml(roleOption.name)}</strong>
-              <span class="lv">${escapeHtml(roleOption.combatRole)} · ${escapeHtml(weaponOption.name)}</span>
+              <span class="lv">${escapeHtml(roleOption.combatRole)} · ${escapeHtml(weaponOption.name)} · Maná ${roleOption.maxMana} (+${roleOption.manaGrowth}/nivel)</span>
               <span class="lv">${escapeHtml(roleOption.tagline)}</span>
             </div>
             <div class="party-row-actions">
@@ -3242,12 +3393,16 @@ export class GameUI {
 
     if (this.backpackTab === 'items') {
       const potions = profile.potions ?? 0;
+      const manaPotions = profile.manaPotions ?? 0;
+      const maxMana = profile.maxMana ?? roleMaxMana(profile.role, profile.level);
       const maps = profile.returnMaps ?? 0;
       const reviveItems = profile.reviveItems ?? 0;
       const currentMap = getMap(profile.mapId);
       const inDungeon = currentMap?.kind === 'dungeon';
       const inTown = profile.mapId === 'villa-raiz';
       const canUsePotion = potions > 0 && profile.hp < profile.maxHp;
+      const currentMana = profile.mana ?? maxMana;
+      const canUseManaPotion = manaPotions > 0 && currentMana < maxMana;
       const canUseMap = maps > 0 && !inDungeon && !inTown;
       const fallenCreatures = [...profile.team, ...profile.box].filter((c) => c.fallen);
       const fallenHtml = fallenCreatures
@@ -3282,6 +3437,15 @@ export class GameUI {
                 <p>Curan un 25 % de tu vida máxima (mínimo 20). Tecla H.</p>
               </div>
               <div class="item-action"><button type="button" class="btn primary small" data-use-potion ${canUsePotion ? '' : 'disabled'}>${potions < 1 ? 'Sin pociones' : profile.hp >= profile.maxHp ? 'Vida completa' : 'Usar poción'}</button></div>
+            </article>
+            <article class="item-card">
+              <div class="item-icon"><span class="mana-potion-icon" aria-hidden="true">M</span></div>
+              <div class="item-main">
+                <strong>Pociones de maná</strong>
+                <span class="item-count">${manaPotions}</span>
+                <p>Restauran ${manaPotionRestoreAmount(maxMana)} de maná (35 % de tu maná máximo, mínimo 15). Tecla V.</p>
+              </div>
+              <div class="item-action"><button type="button" class="btn primary small" data-use-mana-potion ${canUseManaPotion ? '' : 'disabled'}>${manaPotions < 1 ? 'Sin pociones' : currentMana >= maxMana ? 'Maná completo' : 'Usar poción'}</button></div>
             </article>
             <article class="item-card">
               <div class="item-icon"><span class="map-icon" aria-hidden="true">M</span></div>
@@ -3368,6 +3532,12 @@ export class GameUI {
           Comprar ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} · ${pack.cost} monedas
         </button>`;
       }).join('');
+      const manaPotionPacks = MANA_POTION_PACKS.map((pack) => {
+        const canAfford = profile.money >= pack.cost;
+        return `<button type="button" class="btn ${pack.quantity === 1 ? 'primary' : 'gold'} shop-buy" data-buy-mana-potions="${pack.quantity}" ${this.modalBusy || !canAfford ? 'disabled' : ''}>
+          Comprar ${pack.quantity} poción${pack.quantity === 1 ? '' : 'es'} de maná · ${pack.cost} monedas
+        </button>`;
+      }).join('');
       const mapPacks = RETURN_MAP_PACKS.map((pack) => {
         const canAfford = profile.money >= pack.cost;
         return `<button type="button" class="btn ${pack.quantity === 1 ? 'primary' : 'gold'} shop-buy" data-buy-maps="${pack.quantity}" ${this.modalBusy || !canAfford ? 'disabled' : ''}>
@@ -3389,9 +3559,9 @@ export class GameUI {
         <div class="shop-grid">
           <div class="shop-art"><img src="/assets/npc_merchant.png" alt="Tendero Tilo" /></div>
           <div class="shop-info">
-            <div class="shop-balance"><span class="coin" aria-hidden="true"></span> <strong>${profile.money}</strong> monedas · <span class="ball-icon" aria-hidden="true"></span> <strong>${profile.animabolas}</strong> animabolas · <span class="potion-icon" aria-hidden="true">+</span> <strong>${profile.potions ?? 0}</strong> pociones · <span class="map-icon" aria-hidden="true">M</span> <strong>${profile.returnMaps ?? 0}</strong> mapas · <span class="potion-icon" aria-hidden="true">R</span> <strong>${profile.reviveItems ?? 0}</strong> revivir</div>
-            <div class="shop-actions">${packs}${potionPacks}${mapPacks}${revivePacks}</div>
-            <p class="reg-note">Las animabolas se consumen en cada intento de captura, acierte o falle. Las pociones curan un 25 % de tu vida máxima (tecla H) y también caen como botín de los animales. Los mapas de regreso te llevan al instante a Villa Raíz desde cualquier mapa del mundo. Los objetos de revivir devuelven a la vida a un animal caído; en el curandero de cualquier ciudad puedes revivirlos a todos gratis.</p>
+            <div class="shop-balance"><span class="coin" aria-hidden="true"></span> <strong>${profile.money}</strong> monedas · <span class="ball-icon" aria-hidden="true"></span> <strong>${profile.animabolas}</strong> animabolas · <span class="potion-icon" aria-hidden="true">+</span> <strong>${profile.potions ?? 0}</strong> pociones · <span class="mana-potion-icon" aria-hidden="true">M</span> <strong>${profile.manaPotions ?? 0}</strong> maná · <span class="map-icon" aria-hidden="true">M</span> <strong>${profile.returnMaps ?? 0}</strong> mapas · <span class="potion-icon" aria-hidden="true">R</span> <strong>${profile.reviveItems ?? 0}</strong> revivir</div>
+            <div class="shop-actions">${packs}${potionPacks}${manaPotionPacks}${mapPacks}${revivePacks}</div>
+            <p class="reg-note">Las animabolas se consumen en cada intento de captura, acierte o falle. Las pociones curan un 25 % de tu vida máxima (tecla H); las pociones de maná restauran un 35 % del maná máximo de tu clase (mínimo 15, tecla V). Ambas pueden caer como botín. Los mapas de regreso te llevan al instante a Villa Raíz desde cualquier mapa del mundo. Los objetos de revivir devuelven a la vida a un animal caído; en el curandero de cualquier ciudad puedes revivirlos a todos gratis.</p>
           </div>
         </div>`;
       return;

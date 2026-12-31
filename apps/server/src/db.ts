@@ -14,7 +14,7 @@ import type {
   WeaponId,
 } from '@game/shared';
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 15;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS players (
@@ -31,10 +31,11 @@ CREATE TABLE IF NOT EXISTS players (
   max_hp INTEGER NOT NULL DEFAULT 40,
   animabolas INTEGER NOT NULL DEFAULT 12,
   potions INTEGER NOT NULL DEFAULT 0,
+  mana_potions INTEGER NOT NULL DEFAULT 0,
   return_maps INTEGER NOT NULL DEFAULT 0,
   revive_items INTEGER NOT NULL DEFAULT 1,
-  mana INTEGER NOT NULL DEFAULT 999999,
-  max_mana INTEGER NOT NULL DEFAULT 999999,
+  mana INTEGER NOT NULL DEFAULT 50,
+  max_mana INTEGER NOT NULL DEFAULT 50,
   money INTEGER NOT NULL DEFAULT 0,
   essences INTEGER NOT NULL DEFAULT 0,
   skill_points INTEGER NOT NULL DEFAULT 0,
@@ -117,6 +118,7 @@ interface PlayerRow {
   max_hp: number;
   animabolas: number;
   potions: number;
+  mana_potions: number;
   return_maps: number;
   revive_items: number;
   mana: number;
@@ -229,8 +231,46 @@ export class GameDatabase {
     if (!this.tableColumns('players').includes('mana')) this.migrateV9ToV10();
     if (!this.tableColumns('players').includes('last_city')) this.migrateV10ToV11();
     if (!this.tableColumns('players').includes('revive_items')) this.migrateV11ToV12();
+    if (this.needsWeaponRemap()) this.migrateV12ToV13();
+    if (!this.tableColumns('players').includes('mana_potions')) this.migrateV14ToV15();
     this.db.exec(SCHEMA);
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  }
+
+  /** Migra v14 → v15: inventario de pociones de maná. */
+  private migrateV14ToV15(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('ALTER TABLE players ADD COLUMN mana_potions INTEGER NOT NULL DEFAULT 0;');
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  private needsWeaponRemap(): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT 1 AS hit FROM players WHERE (weapon IN ('stars', 'totem') AND role = 'summoner') OR (weapon = 'knife' AND role = 'assassin') LIMIT 1",
+      )
+      .get() as { hit?: number } | undefined;
+    return Boolean(row);
+  }
+
+  /** Migra v12 → v14: el Asesino hereda las estrellas arrojadizas y el Invocador pasa al grimorio. */
+  private migrateV12ToV13(): void {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec("UPDATE players SET weapon = 'grimoire' WHERE weapon IN ('stars', 'totem') AND role = 'summoner';");
+      this.db.exec("UPDATE players SET weapon = 'stars' WHERE weapon = 'knife' AND role = 'assassin';");
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
   }
 
   /** Migra v11 → v12: equipo de 5 criaturas, estado caído y objetos de revivir. */
@@ -551,10 +591,11 @@ export class GameDatabase {
       maxHp: row.max_hp,
       animabolas: row.animabolas,
       potions: row.potions ?? 0,
+      manaPotions: row.mana_potions ?? 0,
       returnMaps: row.return_maps ?? 0,
       reviveItems: row.revive_items ?? 0,
-      mana: row.mana ?? 999999,
-      maxMana: row.max_mana ?? 999999,
+      mana: row.mana ?? 50,
+      maxMana: row.max_mana ?? 50,
       money: row.money,
       essences: row.essences,
       skillPoints: row.skill_points,
@@ -598,8 +639,8 @@ export class GameDatabase {
       this.db
         .prepare(
           `INSERT INTO players
-            (id, name, gender, appearance, role, weapon, weapon_level, level, xp, hp, max_hp, animabolas, potions, return_maps, revive_items, mana, max_mana, money, essences, skill_points, map_id, last_city, channel, x, y, dir, created_at, last_seen)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, name, gender, appearance, role, weapon, weapon_level, level, xp, hp, max_hp, animabolas, potions, mana_potions, return_maps, revive_items, mana, max_mana, money, essences, skill_points, map_id, last_city, channel, x, y, dir, created_at, last_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              gender = excluded.gender,
@@ -613,6 +654,7 @@ export class GameDatabase {
              max_hp = excluded.max_hp,
              animabolas = excluded.animabolas,
              potions = excluded.potions,
+             mana_potions = excluded.mana_potions,
              return_maps = excluded.return_maps,
              revive_items = excluded.revive_items,
              mana = excluded.mana,
@@ -642,6 +684,7 @@ export class GameDatabase {
           profile.maxHp,
           profile.animabolas,
           profile.potions,
+          profile.manaPotions ?? 0,
           profile.returnMaps,
           profile.reviveItems,
           profile.mana,
