@@ -1,0 +1,99 @@
+import { getMapList } from '../content/maps';
+import { QUESTS } from '../content/quests';
+import { MAX_PLAYER_LEVEL } from '../rules';
+
+export const PLAYER_BASE_HP = 40;
+export const PLAYER_HP_PER_LEVEL = 10;
+export const PLAYER_DAMAGE_PER_LEVEL = 0.06;
+
+export function playerXpToNext(level: number): number {
+  return 100 + (level - 1) * 120;
+}
+
+export function playerMaxHp(level: number, bonus = 0): number {
+  const lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, Math.floor(level)));
+  return PLAYER_BASE_HP + (lv - 1) * PLAYER_HP_PER_LEVEL + Math.max(0, Math.round(bonus));
+}
+
+export interface PlayerLevelResult {
+  levelsGained: number[];
+  previousMaxHp: number;
+}
+
+export interface PlayerXpTarget {
+  level: number;
+  xp: number;
+  hp: number;
+  maxHp: number;
+  /** Si está presente, gana +1 punto de habilidad por cada nivel subido. */
+  skillPoints?: number;
+}
+
+/**
+ * Suma XP al personaje y aplica subidas de nivel. Muta el perfil:
+ * +10 HP máximo por nivel (más el bono pasivo `maxHpBonus`), cura el aumento,
+ * descuenta la XP necesaria y entrega +1 punto de habilidad por nivel.
+ */
+export function awardPlayerXp(profile: PlayerXpTarget, amount: number, maxHpBonus = 0): PlayerLevelResult {
+  const result: PlayerLevelResult = { levelsGained: [], previousMaxHp: profile.maxHp };
+  if (amount <= 0 || profile.level >= MAX_PLAYER_LEVEL) return result;
+  profile.xp += amount;
+  while (profile.level < MAX_PLAYER_LEVEL && profile.xp >= playerXpToNext(profile.level)) {
+    profile.xp -= playerXpToNext(profile.level);
+    const oldMax = profile.maxHp;
+    profile.level += 1;
+    profile.maxHp = playerMaxHp(profile.level, maxHpBonus);
+    profile.hp = Math.min(profile.maxHp, profile.hp + Math.max(0, profile.maxHp - oldMax));
+    result.levelsGained.push(profile.level);
+    if (profile.skillPoints !== undefined) profile.skillPoints += 1;
+  }
+  if (profile.level >= MAX_PLAYER_LEVEL) profile.xp = 0;
+  return result;
+}
+
+export function playerDamageMultiplier(level: number): number {
+  return 1 + PLAYER_DAMAGE_PER_LEVEL * (Math.max(1, Math.min(MAX_PLAYER_LEVEL, level)) - 1);
+}
+
+export interface HuntRewards {
+  playerXp: number;
+  companionXp: number;
+  coins: number;
+  essences: number;
+}
+
+/** Recompensas por cazar (derrotar o capturar) a un salvaje de cierto nivel. */
+export function huntRewards(wildLevel: number, captured: boolean): HuntRewards {
+  return {
+    playerXp: captured ? 20 + wildLevel * 6 : 12 + wildLevel * 4,
+    companionXp: captured ? 12 + wildLevel * 5 : 10 + wildLevel * 4,
+    coins: 5 + wildLevel * 2,
+    essences: 1 + Math.floor(wildLevel / 5),
+  };
+}
+
+export interface LevelUnlocks {
+  maps: string[];
+  quests: string[];
+}
+
+/** Mapas y misiones que se desbloquean exactamente en `level`. */
+export function unlocksAtLevel(level: number): LevelUnlocks {
+  return {
+    maps: getMapList()
+      .filter((map) => !map.instanceOnly && map.requiredLevel === level)
+      .map((map) => map.name),
+    quests: QUESTS.filter((quest) => quest.requiredLevel === level).map((quest) => quest.title),
+  };
+}
+
+/** Avisos legibles para mostrar al subir de nivel. */
+export function unlockNotices(level: number): string[] {
+  const unlocks = unlocksAtLevel(level);
+  const notices: string[] = [];
+  for (const map of unlocks.maps) notices.push(`Nuevo mapa desbloqueado: ${map}. Encuentra su forja para mejorar tu arma.`);
+  if (unlocks.quests.length > 0) {
+    notices.push(`Nuevas misiones disponibles en el diario: ${unlocks.quests.join(', ')}.`);
+  }
+  return notices;
+}

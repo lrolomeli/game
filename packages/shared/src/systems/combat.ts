@@ -1,0 +1,375 @@
+import { SPECIES } from '../content/creatures';
+import { exitAt, isWalkable, type GameMapDef } from '../content/maps';
+import { WEAPONS } from '../content/weapons';
+import { clamp, type WildStats } from '../rules';
+import { playerDamageMultiplier } from './progression';
+import type { Direction, SpecialAttackPattern, SpeciesId, TilePos, WeaponId } from '../types';
+
+export const CAPTURE_HP_THRESHOLD = 0.5;
+
+/** Desplaza (forward, side) respecto a la orientación del atacante. */
+export function offsetTile(origin: TilePos, dir: Direction, forward: number, side: number): TilePos {
+  switch (dir) {
+    case 'right':
+      return { x: origin.x + forward, y: origin.y + side };
+    case 'left':
+      return { x: origin.x - forward, y: origin.y + side };
+    case 'down':
+      return { x: origin.x + side, y: origin.y + forward };
+    case 'up':
+      return { x: origin.x + side, y: origin.y - forward };
+  }
+}
+
+interface TargetableWild extends TilePos {
+  id: string;
+}
+
+function wildAt(wilds: ReadonlyArray<TargetableWild>, x: number, y: number): TargetableWild | undefined {
+  return wilds.find((wild) => wild.x === x && wild.y === y);
+}
+
+/**
+ * Calcula qué salvajes alcanza un arma en un ataque, en orden de prioridad.
+ * - arc: arco cuerpo a cuerpo (espada/cuchillo).
+ * - line: primer salvaje de la línea; árboles, agua, paredes y NPCs bloquean.
+ * - splash: primer impacto + salvajes adyacentes a ese impacto (varita).
+ * - cone: abanico de estrellas, hasta 3 objetivos.
+ */
+export function weaponTargetIds(
+  weaponId: WeaponId,
+  origin: TilePos,
+  dir: Direction,
+  map: GameMapDef,
+  wilds: ReadonlyArray<TargetableWild>,
+): string[] {
+  const weapon = WEAPONS[weaponId];
+  const targets: string[] = [];
+  const add = (wild: TargetableWild | undefined): void => {
+    if (wild && !targets.includes(wild.id) && targets.length < weapon.maxTargets) targets.push(wild.id);
+  };
+
+  if (weapon.pattern === 'arc') {
+    const offsets: Array<[number, number]> =
+      weapon.range >= 2
+        ? [
+            [1, -1],
+            [1, 0],
+            [1, 1],
+            [2, 0],
+          ]
+        : [
+            [1, -1],
+            [1, 0],
+            [1, 1],
+          ];
+    for (const [forward, side] of offsets) {
+      const tile = offsetTile(origin, dir, forward, side);
+      add(wildAt(wilds, tile.x, tile.y));
+    }
+    return targets;
+  }
+
+  if (weapon.pattern === 'line') {
+    for (let forward = 1; forward <= weapon.range; forward++) {
+      const tile = offsetTile(origin, dir, forward, 0);
+      if (!isWalkable(map, tile.x, tile.y)) break;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (wild) {
+        add(wild);
+        break;
+      }
+    }
+    return targets;
+  }
+
+  if (weapon.pattern === 'splash') {
+    let impact: { tile: TilePos; wild: TargetableWild } | null = null;
+    for (let forward = 1; forward <= weapon.range; forward++) {
+      const tile = offsetTile(origin, dir, forward, 0);
+      if (!isWalkable(map, tile.x, tile.y)) break;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (wild) {
+        impact = { tile, wild };
+        break;
+      }
+    }
+    if (!impact) return targets;
+    add(impact.wild);
+    const nearby = wilds
+      .filter(
+        (wild) =>
+          wild.id !== impact!.wild.id &&
+          Math.abs(wild.x - impact!.tile.x) + Math.abs(wild.y - impact!.tile.y) === 1,
+      )
+      .sort(
+        (a, b) =>
+          Math.abs(a.x - origin.x) +
+          Math.abs(a.y - origin.y) -
+          (Math.abs(b.x - origin.x) + Math.abs(b.y - origin.y)),
+      );
+    for (const wild of nearby) add(wild);
+    return targets;
+  }
+
+  // cone (estrellas)
+  const candidates: Array<{ wild: TargetableWild; score: number }> = [];
+  for (let forward = 1; forward <= weapon.range; forward++) {
+    const sides = forward >= weapon.range ? [0] : [-1, 0, 1];
+    for (const side of sides) {
+      const tile = offsetTile(origin, dir, forward, side);
+      if (!isWalkable(map, tile.x, tile.y)) continue;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (wild) candidates.push({ wild, score: forward * 10 + Math.abs(side) });
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  for (const candidate of candidates) add(candidate.wild);
+  return targets;
+}
+
+/** Daño de un ataque del personaje: arma + nivel de arma + nivel de personaje. */
+export function rollWeaponDamage(
+  weaponId: WeaponId,
+  weaponLevel: number,
+  playerLevel: number,
+  rng: () => number = Math.random,
+): number {
+  const weapon = WEAPONS[weaponId];
+  const upgrade = 1 + 0.12 * (Math.max(1, Math.min(5, weaponLevel)) - 1);
+  const variance = 0.9 + 0.2 * rng();
+  return Math.max(1, Math.round(weapon.baseDamage * upgrade * playerDamageMultiplier(playerLevel) * variance));
+}
+
+/** Daño de la habilidad de ataque de una criatura del equipo (incluye multi-golpe). */
+export function companionAttackDamage(
+  speciesId: SpeciesId,
+  level: number,
+  rng: () => number = Math.random,
+): number {
+  const skill = SPECIES[speciesId].skill;
+  const variance = 0.9 + 0.2 * rng();
+  return Math.max(1, Math.round((skill.power + skill.scaling * level) * skill.hits * variance));
+}
+
+export function companionHealAmount(speciesId: SpeciesId, level: number): number {
+  const skill = SPECIES[speciesId].skill;
+  return Math.max(1, Math.round(skill.power + skill.scaling * level));
+}
+
+export function companionShieldAmount(speciesId: SpeciesId, level: number): number {
+  const skill = SPECIES[speciesId].skill;
+  return Math.max(1, Math.round(skill.power + skill.scaling * level));
+}
+
+/**
+ * Daño de un salvaje al personaje; crece con el nivel del salvaje y baja con
+ * el del personaje. `damageMultiplier` es el multiplicador de dificultad de la
+ * región (`wildDamageMultiplier`).
+ */
+export function wildAttackDamage(
+  speciesId: SpeciesId,
+  wildLevel: number,
+  playerLevel: number,
+  rng: () => number = Math.random,
+  damageMultiplier = 1,
+): number {
+  const species = SPECIES[speciesId];
+  const strength = species.baseAtk / 6.5;
+  const variance = 0.9 + 0.1 * rng();
+  const raw = (3 + wildLevel * 1.05) * strength * variance - (Math.max(1, playerLevel) - 1) * 0.4;
+  const mult = Number.isFinite(damageMultiplier) && damageMultiplier > 0 ? damageMultiplier : 1;
+  return Math.max(1, Math.round(raw * mult));
+}
+
+export function canCaptureWild(hp: number, maxHp: number): boolean {
+  return maxHp > 0 && hp > 0 && hp / maxHp <= CAPTURE_HP_THRESHOLD;
+}
+
+/**
+ * Probabilidad de captura en campo:
+ * - 35 % justo al 50 % de HP, subiendo hasta ~92 % cerca de 0.
+ * - Ajuste de ±2 % por diferencia de nivel.
+ * - Acotada a [15 %, 95 %]. Devuelve 0 si el salvaje no está debilitado.
+ */
+export function fieldCaptureChance(
+  wildHp: number,
+  wildMaxHp: number,
+  playerLevel: number,
+  wildLevel: number,
+  bonus = 0,
+): number {
+  if (!canCaptureWild(wildHp, wildMaxHp)) return 0;
+  const depth = (CAPTURE_HP_THRESHOLD - wildHp / wildMaxHp) / CAPTURE_HP_THRESHOLD;
+  const raw = 0.35 + 0.57 * clamp(depth, 0, 1) + 0.02 * (playerLevel - wildLevel) + bonus;
+  return clamp(raw, 0.15, 0.95);
+}
+
+export function rollFieldCapture(
+  wildHp: number,
+  wildMaxHp: number,
+  playerLevel: number,
+  wildLevel: number,
+  rng: () => number = Math.random,
+  bonus = 0,
+): { success: boolean; chance: number; roll: number } {
+  const chance = fieldCaptureChance(wildHp, wildMaxHp, playerLevel, wildLevel, bonus);
+  const roll = rng();
+  return { success: chance > 0 && roll < chance, chance, roll };
+}
+
+
+/** Rangos fijos de los patrones de ataque especial (en casillas). */
+const SPECIAL_RANGES: Record<SpecialAttackPattern, number> = {
+  around1: 1,
+  around2: 2,
+  front1: 1,
+  line1: 8,
+  line_pierce4: 10,
+  splash_line: 6,
+  cone4: 4,
+};
+
+/**
+ * Objetivos alcanzados por un ataque especial de habilidad. Los patrones
+ * direccionales usan `dir`; los de área (`around1`, `around2`) ignoran la
+ * orientación. El terreno bloquea los proyectiles/ondas, nunca los salvajes
+ * ya alcanzados (salvo en `line1`, que se detiene en el primero).
+ */
+export function specialAttackTargets(
+  pattern: SpecialAttackPattern,
+  origin: TilePos,
+  dir: Direction,
+  map: GameMapDef,
+  wilds: ReadonlyArray<TargetableWild>,
+  maxTargets = 4,
+): string[] {
+  const targets: string[] = [];
+  const add = (wild: TargetableWild | undefined): void => {
+    if (wild && !targets.includes(wild.id) && targets.length < maxTargets) targets.push(wild.id);
+  };
+
+  if (pattern === 'around1' || pattern === 'around2') {
+    const radius = SPECIAL_RANGES[pattern];
+    const nearby = wilds
+      .filter((wild) => {
+        const dist = Math.abs(wild.x - origin.x) + Math.abs(wild.y - origin.y);
+        return dist >= 1 && dist <= radius;
+      })
+      .sort(
+        (a, b) =>
+          Math.abs(a.x - origin.x) + Math.abs(a.y - origin.y) - (Math.abs(b.x - origin.x) + Math.abs(b.y - origin.y)),
+      );
+    for (const wild of nearby) add(wild);
+    return targets;
+  }
+
+  if (pattern === 'front1') {
+    const tile = offsetTile(origin, dir, 1, 0);
+    add(wildAt(wilds, tile.x, tile.y));
+    return targets;
+  }
+
+  if (pattern === 'line1' || pattern === 'line_pierce4') {
+    const range = SPECIAL_RANGES[pattern];
+    const pierce = pattern === 'line_pierce4';
+    for (let forward = 1; forward <= range; forward++) {
+      const tile = offsetTile(origin, dir, forward, 0);
+      if (!isWalkable(map, tile.x, tile.y)) break;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (!wild) continue;
+      add(wild);
+      if (!pierce) break;
+    }
+    return targets;
+  }
+
+  if (pattern === 'splash_line') {
+    const range = SPECIAL_RANGES.splash_line;
+    let impact: { tile: TilePos; wild: TargetableWild } | null = null;
+    for (let forward = 1; forward <= range; forward++) {
+      const tile = offsetTile(origin, dir, forward, 0);
+      if (!isWalkable(map, tile.x, tile.y)) break;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (wild) {
+        impact = { tile, wild };
+        break;
+      }
+    }
+    if (!impact) return targets;
+    add(impact.wild);
+    const nearby = wilds
+      .filter(
+        (wild) =>
+          wild.id !== impact!.wild.id &&
+          Math.abs(wild.x - impact!.tile.x) + Math.abs(wild.y - impact!.tile.y) === 1,
+      )
+      .sort(
+        (a, b) =>
+          Math.abs(a.x - impact!.wild.x) + Math.abs(a.y - impact!.wild.y) -
+          (Math.abs(b.x - impact!.wild.x) + Math.abs(b.y - impact!.wild.y)),
+      );
+    for (const wild of nearby) add(wild);
+    return targets;
+  }
+
+  // cone4: abanico de 4 casillas de alcance, hasta `maxTargets` objetivos.
+  const range = SPECIAL_RANGES.cone4;
+  const candidates: Array<{ wild: TargetableWild; score: number }> = [];
+  for (let forward = 1; forward <= range; forward++) {
+    const sides = forward >= range ? [0] : [-1, 0, 1];
+    for (const side of sides) {
+      const tile = offsetTile(origin, dir, forward, side);
+      if (!isWalkable(map, tile.x, tile.y)) continue;
+      const wild = wildAt(wilds, tile.x, tile.y);
+      if (wild) candidates.push({ wild, score: forward * 10 + Math.abs(side) });
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  for (const candidate of candidates) add(candidate.wild);
+  return targets;
+}
+
+/**
+ * Siguiente paso de persecución por casillas usando BFS: rodea árboles, agua,
+ * rocas, NPCs y casillas ocupadas. Devuelve null si ya está adyacente o no hay ruta.
+ */
+export function nextChaseStep(
+  map: GameMapDef,
+  from: TilePos,
+  target: TilePos,
+  blocked: ReadonlySet<string> = new Set(),
+): Direction | null {
+  if (Math.abs(from.x - target.x) + Math.abs(from.y - target.y) <= 1) return null;
+  const key = (x: number, y: number): string => `${x},${y}`;
+  const visited = new Set<string>([key(from.x, from.y)]);
+  const dirs: Array<{ dir: Direction; dx: number; dy: number }> = [
+    { dir: 'up', dx: 0, dy: -1 },
+    { dir: 'down', dx: 0, dy: 1 },
+    { dir: 'left', dx: -1, dy: 0 },
+    { dir: 'right', dx: 1, dy: 0 },
+  ];
+  const queue: Array<{ x: number; y: number; first: Direction | null }> = [{ x: from.x, y: from.y, first: null }];
+  let head = 0;
+  let expanded = 0;
+  while (head < queue.length && expanded < 420) {
+    const current = queue[head++];
+    expanded += 1;
+    for (const step of dirs) {
+      const nx = current.x + step.dx;
+      const ny = current.y + step.dy;
+      if (Math.abs(nx - target.x) + Math.abs(ny - target.y) > 14) continue;
+      if (nx === target.x && ny === target.y) continue;
+      const k = key(nx, ny);
+      if (visited.has(k) || blocked.has(k)) continue;
+      if (!isWalkable(map, nx, ny) || exitAt(map, nx, ny)) continue;
+      visited.add(k);
+      const first = current.first ?? step.dir;
+      if (Math.abs(nx - target.x) + Math.abs(ny - target.y) === 1) return first;
+      queue.push({ x: nx, y: ny, first });
+    }
+  }
+  return null;
+}
+
+export type { WildStats };

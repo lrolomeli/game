@@ -1,0 +1,174 @@
+{
+  "generatedBy": "tools/generate-assets.ts",
+  "tileSize": 16,
+  "tiles": [
+    {
+      "index": 0,
+      "char": ".",
+      "name": "grass",
+      "walkable": true
+    },
+    {
+      "index": 1,
+      "char": ",",
+      "name": "tall-grass",
+      "walkable": true
+    },
+    {
+      "index": 2,
+      "char": "p",
+      "name": "path",
+      "walkable": true
+    },
+    {
+      "index": 3,
+      "char": "c",
+      "name": "cobble",
+      "walkable": true
+    },
+    {
+      "index": 4,
+      "char": "f",
+      "name": "flowers",
+      "walkable": true
+    },
+    {
+      "index": 5,
+      "char": "s",
+      "name": "sand",
+      "walkable": true
+    },
+    {
+      "index": 6,
+      "char": "w",
+      "name": "water",
+      "walkable": false
+    },
+    {
+      "index": 7,
+      "char": "T",
+      "name": "tree",
+      "walkable": false
+    },
+    {
+      "index": 8,
+      "char": "H",
+      "name": "wall",
+      "walkable": false
+    },
+    {
+      "index": 9,
+      "char": "W",
+      "name": "window",
+      "walkable": false
+    },
+    {
+      "index": 10,
+      "char": "D",
+      "name": "door",
+      "walkable": false
+    },
+    {
+      "index": 11,
+      "char": "R",
+      "name": "roof",
+      "walkable": false
+    },
+    {
+      "index": 12,
+      "char": "F",
+      "name": "fence",
+      "walkable": false
+    },
+    {
+      "index": 13,
+      "char": "r",
+      "name": "rock",
+      "walkable": false
+    },
+    {
+      "index": 14,
+      "char": "b",
+      "name": "bush",
+      "walkable": false
+    },
+    {
+      "index": 15,
+      "char": "m",
+      "name": "moss",
+      "walkable": true
+    },
+    {
+      "index": 16,
+      "char": "M",
+      "name": "mushroom",
+      "walkable": false
+    },
+    {
+      "index": 17,
+      "char": "P",
+      "name": "bridge",
+      "walkable": true
+    },
+    {
+      "index": 18,
+      "char": "K",
+      "name": "crystal",
+      "walkable": false
+    },
+    {
+      "index": 19,
+      "char": "j",
+      "name": "reeds",
+      "walkable": false
+    }
+  ],
+  "files": [
+    "tileset.png",
+    "player_m_0.png",
+    "portrait_m_0.png",
+    "player_m_1.png",
+    "portrait_m_1.png",
+    "player_m_2.png",
+    "portrait_m_2.png",
+    "player_f_0.png",
+    "portrait_f_0.png",
+    "player_f_1.png",
+    "portrait_f_1.png",
+    "player_f_2.png",
+    "portrait_f_2.png",
+    "npc_board.png",
+    "npc_healer.png",
+    "npc_merchant.png",
+    "npc_ranger.png",
+    "npc_hermit.png",
+    "npc_smith_moss.png",
+    "npc_smith_lake.png",
+    "battle_brasita.png",
+    "ow_brasita.png",
+    "battle_hojaverde.png",
+    "ow_hojaverde.png",
+    "battle_charquito.png",
+    "ow_charquito.png",
+    "battle_musgolin.png",
+    "ow_musgolin.png",
+    "battle_espinillo.png",
+    "ow_espinillo.png",
+    "battle_chispin.png",
+    "ow_chispin.png",
+    "battle_burbujin.png",
+    "ow_burbujin.png",
+    "berry_full.png",
+    "berry_empty.png",
+    "weapon_sword.png",
+    "weapon_knife.png",
+    "weapon_wand.png",
+    "weapon_bow.png",
+    "weapon_gun.png",
+    "weapon_stars.png",
+    "fx_orb.png",
+    "fx_arrow.png",
+    "fx_bullet.png",
+    "fx_star.png"
+  ]
+}
