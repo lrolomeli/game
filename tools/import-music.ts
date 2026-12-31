@@ -10,24 +10,24 @@ const OUT_DIR = resolve(repoRoot, 'apps/client/public/audio');
 const args = process.argv.slice(2);
 const withWav = args.includes('--wav');
 const sourceArg = args.find((arg) => arg.startsWith('--source='));
-const sourceDir = sourceArg
-  ? resolve(process.cwd(), sourceArg.slice('--source='.length))
-  : resolve(repoRoot, MUSIC_SOURCE_RELATIVE);
+const sourceOverride = sourceArg ? resolve(process.cwd(), sourceArg.slice('--source='.length)) : null;
+const defaultSourceDir = sourceOverride ?? resolve(repoRoot, MUSIC_SOURCE_RELATIVE);
 
-if (!existsSync(sourceDir)) {
-  console.error(`No existe el directorio de música: ${sourceDir}`);
+if (!existsSync(defaultSourceDir)) {
+  console.error(`No existe el directorio de música: ${defaultSourceDir}`);
   console.error(
     'Usa --source=/ruta/a/music/out/v2/piano o edita MUSIC_SOURCE_RELATIVE en packages/shared/src/content/music.ts',
   );
   process.exit(1);
 }
 
-const displaySource = relative(repoRoot, sourceDir) || '.';
+const displaySource = relative(repoRoot, defaultSourceDir) || '.';
 
 mkdirSync(OUT_DIR, { recursive: true });
 
 const manifest: {
   sourceDir: string;
+  sources: string[];
   importedAt: string;
   withWav: boolean;
   tracks: Array<{
@@ -39,16 +39,20 @@ const manifest: {
     durationSec: number;
     ogg: string;
     wav: string | null;
+    source: string;
   }>;
 } = {
   sourceDir: displaySource,
+  sources: [],
   importedAt: new Date().toISOString(),
   withWav,
   tracks: [],
 };
 
 for (const track of Object.values(MUSIC_TRACKS)) {
-  const trackDir = resolve(sourceDir, track.seed);
+  const sourceBase = sourceOverride ?? (track.source ? resolve(repoRoot, track.source) : defaultSourceDir);
+  const trackSourceDisplay = relative(repoRoot, sourceBase) || '.';
+  const trackDir = resolve(sourceBase, track.seed);
   const oggSource = resolve(trackDir, track.ogg);
   if (!existsSync(oggSource)) {
     console.error(`Falta ${oggSource}; no se importa "${track.title}".`);
@@ -79,7 +83,9 @@ for (const track of Object.values(MUSIC_TRACKS)) {
     durationSec: track.durationSec,
     ogg: track.ogg,
     wav: wavName,
+    source: trackSourceDisplay,
   });
+  if (!manifest.sources.includes(trackSourceDisplay)) manifest.sources.push(trackSourceDisplay);
   console.log(`  ✓ ${track.ogg} (${oggKb} KB) → ${track.title}`);
 }
 

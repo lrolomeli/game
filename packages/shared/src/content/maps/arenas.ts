@@ -1,4 +1,4 @@
-import type { MapId, TilePos } from '../../types';
+import type { MapId, MapMusicId, TilePos } from '../../types';
 import type { GameMapDef } from './types';
 import type { TileChar } from '../tiles';
 import { TILE_BY_CHAR } from '../tiles';
@@ -10,6 +10,7 @@ type ObstaclePattern = 'pillars' | 'blocks' | 'lava' | 'crystals' | 'walls' | 'r
 interface ArenaConfig {
   dungeonId: string;
   mapId: MapId;
+  music: MapMusicId;
   theme: string;
   name: string;
   subtitle: string;
@@ -33,6 +34,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'foso-de-la-ruta',
     mapId: 'arena-foso-ruta',
+    music: 'dungeon',
     theme: 'dungeon-foso-ruta',
     name: 'Arena del Foso de la Ruta',
     subtitle: 'Foso terroso de la Ruta 1',
@@ -47,6 +49,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'santuario-del-claro',
     mapId: 'arena-santuario-claro',
+    music: 'ruins',
     theme: 'dungeon-claro',
     name: 'Arena del Santuario del Claro',
     subtitle: 'Santuario rosado entre flores oscuras',
@@ -61,6 +64,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'guarida-de-musgo',
     mapId: 'arena-guarida-musgo',
+    music: 'cavern',
     theme: 'dungeon-bosque',
     name: 'Arena de la Guarida de Musgo',
     subtitle: 'Claro invadido por raíces y musgo',
@@ -75,6 +79,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'sima-del-lago',
     mapId: 'arena-sima-lago',
+    music: 'cavern',
     theme: 'dungeon-lago',
     name: 'Arena de la Sima del Lago',
     subtitle: 'Fondo acuático con abismos y corrientes',
@@ -89,6 +94,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'madriguera-de-musgo',
     mapId: 'arena-madriguera-musgo',
+    music: 'cavern',
     theme: 'dungeon-madriguera',
     name: 'Arena de la Madriguera',
     subtitle: 'Túnel verde y húmedo bajo la caverna',
@@ -103,6 +109,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'prision-de-cristal',
     mapId: 'arena-prision-cristal',
+    music: 'cavern',
     theme: 'dungeon-cristal',
     name: 'Arena de la Prisión de Cristal',
     subtitle: 'Cámara helada llena de prismas',
@@ -117,6 +124,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'foso-del-abismo',
     mapId: 'arena-foso-abismo',
+    music: 'abyss',
     theme: 'dungeon-abismo',
     name: 'Arena del Foso del Abismo',
     subtitle: 'Foso violeta en las profundidades',
@@ -131,6 +139,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'corazon-devorador',
     mapId: 'arena-corazon-devorador',
+    music: 'abyss',
     theme: 'dungeon-corazon',
     name: 'Arena del Corazón Devorador',
     subtitle: 'Cámara carmesí palpitante',
@@ -145,6 +154,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'galeria-maldita',
     mapId: 'arena-galeria-maldita',
+    music: 'abyss',
     theme: 'dungeon-galeria',
     name: 'Arena de la Galería Maldita',
     subtitle: 'Galería de obsidiana y acero',
@@ -159,6 +169,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'trono-prohibido',
     mapId: 'arena-trono-prohibido',
+    music: 'sanctum',
     theme: 'dungeon-trono',
     name: 'Arena del Trono Prohibido',
     subtitle: 'Salón de sombras y columnas retorcidas',
@@ -173,6 +184,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'foso-antiguo',
     mapId: 'arena-foso-antiguo',
+    music: 'abyss',
     theme: 'dungeon-foso',
     name: 'Arena del Foso Antiguo',
     subtitle: 'Ruinas olvidadas bajo una luz enfermiza',
@@ -187,6 +199,7 @@ const CONFIGS: ArenaConfig[] = [
   {
     dungeonId: 'santuario-abisal',
     mapId: 'arena-santuario-abisal',
+    music: 'sanctum',
     theme: 'dungeon-santuario',
     name: 'Arena del Santuario Abisal',
     subtitle: 'Cima del vacío con grietas de energía',
@@ -429,7 +442,7 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       tiles: grid,
       channels: 1,
       requiredLevel: 1,
-      music: 'town',
+      music: cfg.music,
       spawn: { x: spawn.x, y: spawn.y, dir: 'up' },
       exits: [],
       npcs: [],
@@ -475,7 +488,7 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       tiles: grid,
       channels: 1,
       requiredLevel: 1,
-      music: 'town',
+      music: cfg.music,
       spawn,
       exits: [],
       npcs: [],

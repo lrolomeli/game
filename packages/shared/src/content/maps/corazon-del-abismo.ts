@@ -49,7 +49,7 @@ export const CORAZON_DEL_ABISMO_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 25,
-  music: 'lake',
+  music: 'abyss',
   spawn: { x: 3, y: 12, dir: 'right' },
   exits: [
     { x: 0, y: 12, toMapId: 'abismo-de-raiz', toX: 36, toY: 10, toDir: 'left', requiredLevel: 1 },

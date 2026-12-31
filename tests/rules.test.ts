@@ -317,9 +317,27 @@ describe('nombres, tokens y datos', () => {
     expect(ROLE_TRIAL_QUESTS.map((q) => q.trialRole).sort()).toEqual([...ROLE_IDS].sort());
   });
 
-  it('hay 5 pistas de música incluyendo el tema del registro', () => {
-    expect(Object.keys(MUSIC_TRACKS)).toHaveLength(5);
+  it('hay 10 pistas de música incluyendo el tema del registro y las de mazmorra', () => {
+    expect(Object.keys(MUSIC_TRACKS)).toHaveLength(10);
     expect(MUSIC_TRACKS.menu).toBeDefined();
+    for (const id of ['dungeon', 'cavern', 'abyss', 'sanctum', 'ruins'] as const) {
+      expect(MUSIC_TRACKS[id]).toBeDefined();
+    }
+  });
+
+  it('las mazmorras, arenas y zonas avanzadas usan música propia y variada', () => {
+    const dungeonMusic = getMapList()
+      .filter((map) => map.kind === 'dungeon' || map.kind === 'cave' || map.id === 'ruinas-ambar')
+      .map((map) => map.music);
+    expect(dungeonMusic).not.toContain('town');
+    expect(dungeonMusic).not.toContain('lake');
+    expect(new Set(dungeonMusic).size).toBeGreaterThanOrEqual(5);
+    const arenaMusic = new Set(
+      getMapList()
+        .filter((map) => map.id.startsWith('arena-'))
+        .map((map) => map.music),
+    );
+    expect(arenaMusic.size).toBeGreaterThanOrEqual(4);
   });
 });
 
@@ -329,7 +347,7 @@ describe('contenido modular y validación', () => {
     expect(getMapList()).toHaveLength(5); // 4 overworld + plaza-sitiada instanciada
     expect(SPECIES_LIST).toHaveLength(7);
     expect(QUESTS).toHaveLength(7);
-    expect(Object.keys(MUSIC_TRACKS)).toHaveLength(5);
+    expect(Object.keys(MUSIC_TRACKS)).toHaveLength(10);
     expect(ROLE_IDS).toHaveLength(7);
     expect(ROLE_SKILLS['warrior']).toHaveLength(6);
     expect(getUnlockedMaps(1)).toHaveLength(2); // villa-raiz + ruta-1 (la plaza es instanciada)

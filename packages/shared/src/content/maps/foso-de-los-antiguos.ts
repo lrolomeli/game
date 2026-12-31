@@ -47,7 +47,7 @@ export const FOSO_DE_LOS_ANTIGUOS_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 85,
-  music: 'lake',
+  music: 'abyss',
   spawn: { x: 3, y: 13, dir: 'right' },
   exits: [
     { x: 0, y: 13, toMapId: 'trono-de-las-sombras', toX: 38, toY: 12, toDir: 'left', requiredLevel: 1 },

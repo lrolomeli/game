@@ -65,7 +65,7 @@ export const PLAZA_SITIADA_MAP: GameMapDef = {
   tiles: buildSiegePlaza(),
   channels: 1,
   requiredLevel: 2,
-  music: 'town',
+  music: 'dungeon',
   spawn: { x: 11, y: 12, dir: 'up' },
   exits: [],
   npcs: [],

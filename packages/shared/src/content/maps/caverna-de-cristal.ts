@@ -44,7 +44,7 @@ export const CAVERNA_DE_CRISTAL_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 8,
-  music: 'lake',
+  music: 'cavern',
   spawn: { x: 2, y: 9, dir: 'right' },
   exits: [
     { x: 0, y: 9, toMapId: 'caverna-de-musgo', toX: 33, toY: 10, toDir: 'left', requiredLevel: 1 },

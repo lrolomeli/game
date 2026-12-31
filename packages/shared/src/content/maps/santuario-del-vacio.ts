@@ -50,7 +50,7 @@ export const SANTUARIO_DEL_VACIO_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 130,
-  music: 'lake',
+  music: 'sanctum',
   spawn: { x: 3, y: 13, dir: 'right' },
   exits: [
     { x: 0, y: 13, toMapId: 'foso-de-los-antiguos', toX: 40, toY: 13, toDir: 'left', requiredLevel: 1 },

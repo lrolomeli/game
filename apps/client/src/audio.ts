@@ -56,6 +56,8 @@ function writeSetting(key: string, value: string): void {
  * - Cada pista es un AudioBufferSourceNode en loop (loop sin huecos).
  * - setZone() y setBattle() hacen crossfade entre pistas.
  * - Soporta .ogg y, como respaldo, .wav (se intenta primero el .ogg).
+ * - Carga bajo demanda y mantiene una caché acotada para no decodificar decenas
+ *   de minutos de audio en memoria al arrancar.
  * - El volumen y el mute se guardan en localStorage.
  */
 export class MusicManager {
@@ -121,10 +123,7 @@ export class MusicManager {
     }
     if (!this.started) {
       this.started = true;
-      // Precarga en segundo plano las otras pistas para que el cambio de zona sea inmediato.
-      for (const id of Object.keys(MUSIC_TRACKS) as MusicId[]) {
-        void this.loadBuffer(id).catch(() => undefined);
-      }
+      // Las pistas se cargan bajo demanda; precargar todas consumiría cientos de MB.
       void this.sync(CROSSFADE_ZONE_MS);
     } else if (this.ctx.state === 'running' && !this.current) {
       void this.sync(CROSSFADE_ZONE_MS);
@@ -225,7 +224,7 @@ export class MusicManager {
           if (!response.ok) throw new Error(`HTTP ${response.status} en ${url}`);
           const data = await response.arrayBuffer();
           const buffer = await ctx.decodeAudioData(data);
-          this.buffers.set(id, buffer);
+          this.cacheBuffer(id, buffer);
           return buffer;
         } catch (error) {
           lastError = error;
@@ -239,6 +238,18 @@ export class MusicManager {
       return await promise;
     } finally {
       this.pending.delete(id);
+    }
+  }
+
+  /** Guarda la pista y descarta las más antiguas para acotar la memoria decodificada. */
+  private cacheBuffer(id: MusicId, buffer: AudioBuffer): void {
+    this.buffers.delete(id);
+    this.buffers.set(id, buffer);
+    const keep = new Set<MusicId>([id, this.zoneTrack, this.current?.id].filter((x): x is MusicId => Boolean(x)));
+    for (const cachedId of [...this.buffers.keys()]) {
+      if (this.buffers.size <= 3) break;
+      if (keep.has(cachedId)) continue;
+      this.buffers.delete(cachedId);
     }
   }
 

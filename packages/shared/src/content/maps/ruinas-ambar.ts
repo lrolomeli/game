@@ -63,7 +63,7 @@ export const RUINAS_AMBAR_MAP: GameMapDef = {
   tiles: buildRuins(),
   channels: 2,
   requiredLevel: 8,
-  music: 'lake',
+  music: 'ruins',
   spawn: { x: 4, y: 10, dir: 'right' },
   exits: [
     { x: 0, y: 10, toMapId: 'ciudad-ambar', toX: 28, toY: 9, toDir: 'down', requiredLevel: 1 },

@@ -107,8 +107,8 @@ Para una **clase/rol nuevo** (arma nueva) hacen falta además: `RoleId`/`WeaponI
 
 ## Añadir música
 
-1. Copia el OGG a `apps/client/public/audio/` (o usa `npm run audio:import -- --source=…`).
-2. Añade la pista a `MUSIC_TRACKS` en `content/music.ts` y amplía `MusicId`/`MapMusicId` en `types.ts`.
+1. Copia el OGG a `apps/client/public/audio/` (o usa `npm run audio:import`; cada pista puede indicar su propio `source` en `MUSIC_TRACKS`, o forzar uno con `--source=…`).
+2. Añade la pista a `MUSIC_TRACKS` en `content/music.ts` y amplía `MusicId`/`MapMusicId` en `types.ts`. Para mazmorras y zonas avanzadas el generador tiene el mood `dungeon` (`--mood dungeon`).
 3. Asígnala a un mapa (`music`) o a una región.
 
 ## Añadir un NPC o una salida

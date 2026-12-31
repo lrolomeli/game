@@ -49,7 +49,7 @@ export const CAVERNA_DE_MUSGO_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 4,
-  music: 'forest',
+  music: 'cavern',
   spawn: { x: 3, y: 10, dir: 'right' },
   exits: [
     { x: 0, y: 10, toMapId: 'lago-espejo', toX: 38, toY: 12, toDir: 'left', requiredLevel: 1 },

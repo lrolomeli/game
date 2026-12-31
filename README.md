@@ -61,7 +61,7 @@ El movimiento es **por casillas**, en 4 direcciones. Todo el HUD (localización,
 
 **Datos de ejemplo**
 - 5 mapas: Villa Raíz, Ruta 1, Bosque de Musgo (nivel 2), Lago Espejo (nivel 3) y la arena instanciada Plaza Sitiada (`instanceOnly`), agrupados en la región Valle de Raíz (tema `valle-verde`).
-- 7 criaturas, **7 roles**, **8 armas** (Arma de aprendiz + 7 de rol), **43 habilidades** (1 universal + 7 ramas × 6), **7 misiones + 7 pruebas de rol**, **1 mazmorra**, 5 pistas de música.
+- 7 criaturas, **7 roles**, **8 armas** (Arma de aprendiz + 7 de rol), **43 habilidades** (1 universal + 7 ramas × 6), **7 misiones + 7 pruebas de rol**, **1 mazmorra**, 10 pistas de música.
 
 ## Inicio rápido
 
@@ -412,17 +412,22 @@ Cualquiera de las 7 puede ser el compañero inicial aleatorio (nivel 5). El equi
 
 Las misiones bloqueadas se muestran en el tablón con candado y en el diario como próximas; el servidor valida nivel, mapa, progreso y entrega única. **Aceptar y entregar se puede hacer desde el diario (`Q`) en cualquier lugar**, salvo las pruebas de rol, que exigen estar junto a la Maestra Eira en Villa Raíz y no aparecen en el diario hasta aceptarlas con ella. El tablón de Villa Raíz sigue disponible como vista completa.
 
-### Música (5 pistas)
+### Música (10 pistas)
 
 | Pantalla / mapa | Tema | Seed | BPM / tonalidad | Duración |
 |---|---|---|---|---|
 | Registro | El Primer Paso | `piano-town-02` | 82 · Sol mayor | 4:41 |
-| Villa Raíz | Brisa de Villa Raíz | `piano-town-01` | 86 · Do mayor | 4:28 |
-| Ruta 1 | Sendero de la Noche | `piano-night-03` | 78 · Fa mayor | 4:55 |
-| Bosque de Musgo | Susurros del Musgo | `piano-night-01` | 76 · Re menor | 5:03 |
+| Villa Raíz / Ciudad Ámbar | Brisa de Villa Raíz | `piano-town-01` | 86 · Do mayor | 4:28 |
+| Ruta 1 / Pantano de Ámbar | Sendero de la Noche | `piano-night-03` | 78 · Fa mayor | 4:55 |
+| Bosque de Musgo / Claro Tranquilo | Susurros del Musgo | `piano-night-01` | 76 · Re menor | 5:03 |
 | Lago Espejo | Aguas de Cristal | `chill-town-04` | 92 · Re mayor | 4:10 |
+| Mazmorras / arenas iniciales / Plaza Sitiada | Ecos de la Cripta | `dungeon-cripta-01` | 88 · Re menor | 2:55 |
+| Cavernas de Musgo y Cristal / arenas | Caverna de Ecos | `dungeon-caverna-01` | 72 · La menor | 3:33 |
+| Abismo de Raíz, Corazón del Abismo, Galería de Obsidiana, Foso de los Antiguos y arenas | Abismo Profundo | `dungeon-abismo-01` | 68 · Do menor | 3:46 |
+| Trono de las Sombras, Santuario del Vacío y arenas finales | Trono de las Sombras | `dungeon-santuario-01` | 112 · Fa menor | 2:17 |
+| Ruinas de Ámbar / santuarios olvidados / arenas | Ruinas de Ámbar | `dungeon-ruinas-01` | 74 · Sol menor | 3:28 |
 
-Todas provienen de `../music/out/v2/piano` (catálogo local `rpg-loop`, `loop-check PASS`).
+Las 5 primeras provienen de `../music/out/v2/piano`; las 5 de mazmorra/zonas avanzadas son del lote `dungeon` en `../music/out/v3/dungeon` (catálogo local `rpg-loop`, todas `loop-check PASS`). Cada mapa declara su pista en `music` (las arenas la eligen en su `ArenaConfig`).
 
 ## Arquitectura
 
@@ -432,7 +437,7 @@ game/
 │   ├── client/
 │   │   ├── public/
 │   │   │   ├── assets/            # tileset, sprites (7 criaturas), retratos, armas (8), FX, NPCs
-│   │   │   └── audio/             # 5 OGG + manifest.json
+│   │   │   └── audio/             # 10 OGG + manifest.json
 │   │   ├── src/
 │   │   │   ├── main.ts            # App: red, estado de efectos/cooldowns, party/dungeon, UI, Phaser, música, GameBridge
 │   │   │   ├── audio.ts           # MusicManager (Web Audio, loop, crossfade)
@@ -567,19 +572,19 @@ player_dungeon_clears(player_id FK, dungeon_id, clears, first_clear_at, last_cle
 
 `apps/client/src/audio.ts` (`MusicManager`) usa Web Audio:
 
-- Descarga y decodifica cada pista una vez; intenta primero `/audio/<archivo>.ogg` y luego `/audio/<archivo>.wav`.
+- Descarga y decodifica cada pista bajo demanda y mantiene una caché acotada de buffers; intenta primero `/audio/<archivo>.ogg` y luego `/audio/<archivo>.wav`.
 - Loop sin huecos con `AudioBufferSourceNode.loop = true`; crossfade de 700 ms al cambiar de zona.
 - Zonas: `menu` (registro), `town`, `route`, `forest`, `lake`. El registro arranca en `menu`; al entrar el tema hace crossfade al mapa. Al recargar vuelve a `menu`.
 - Volumen y mute con un `GainNode` maestro; se guardan en `localStorage`. La música del registro empieza con el primer clic o tecla (los navegadores bloquean el autoplay antes de un gesto).
 - Cambiar una pista: editar `MUSIC_TRACKS` en `packages/shared/src/content/music.ts` y ejecutar `npm run audio:import`.
 
 ```bash
-npm run audio:import                               # OGG desde ../music/out/v2/piano
-npm run audio:import -- --source=/ruta/al/catalogo
-npm run audio:import -- --wav                      # copia también WAV (~390 MB extra)
+npm run audio:import                               # OGG según el `source` de cada pista
+npm run audio:import -- --source=/ruta/al/catalogo  # fuerza un único catálogo para todas
+npm run audio:import -- --wav                      # copia también WAV (respaldo pesado)
 ```
 
-Los 5 OGG incluidos ocupan ~27 MB. El manifiesto está en `apps/client/public/audio/manifest.json`.
+Los 10 OGG incluidos ocupan ~46 MB. El manifiesto está en `apps/client/public/audio/manifest.json`.
 
 ### Arte original
 
@@ -636,7 +641,7 @@ También se verificó puntualmente con Chromium y `GAME_RNG=zero` (guiones tempo
 - **Compañeras:** no caminan por el mapa; sus habilidades son automáticas (no se activan a mano) y sólo las 3 equipadas actúan y ganan XP.
 - **Dificultad:** el equilibrio de daño, enfriamientos, XP, habilidades, partys y mazmorras está pensado para una demo; la dificultad de los salvajes por región se ajusta en `content/regions.ts` (`difficulty.wildHpMultiplier` / `wildDamageMultiplier`), el escalado de mazmorra en `systems/dungeon.ts` y el resto en `packages/shared/src/content/*` y `packages/shared/src/systems/*`.
 - **Sin controles táctiles**; pensado para teclado en escritorio. Si te desconectas, el estado guardado se restaura al reconectar; los salvajes concretos de la sala no se conservan.
-- **Contenido:** 5 mapas (4 de mundo + 1 arena instanciada), 7 criaturas, 7 roles, 8 armas, 43 habilidades, 7 misiones + 7 pruebas, 1 mazmorra y 5 pistas; el formato de datos está preparado para añadir más zonas, criaturas, roles, habilidades y mazmorras.
+- **Contenido:** 5 mapas (4 de mundo + 1 arena instanciada), 7 criaturas, 7 roles, 8 armas, 43 habilidades, 7 misiones + 7 pruebas, 1 mazmorra y 10 pistas; el formato de datos está preparado para añadir más zonas, criaturas, roles, habilidades y mazmorras.
 - **Deuda técnica consciente:** `game-server.ts` sigue siendo un orquestador grande (la lógica de dominio ya está en `systems/*`); `ui.ts` concentra las vistas DOM y `tools/generate-assets.ts` sigue siendo un único archivo. `docs/ARCHITECTURE.md` deja el plan de extracción por componentes/servicios sin cambiar el protocolo.
 
 ## Créditos

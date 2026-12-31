@@ -41,7 +41,7 @@ export const REGIONS: Record<string, RegionDef> = {
     themeId: 'valle-verde',
     mapIds: ['villa-raiz', 'ruta-1', 'bosque-de-musgo', 'lago-espejo', 'plaza-sitiada', 'claro-tranquilo'],
     levelRange: [1, 25],
-    music: ['town', 'route', 'forest', 'lake'],
+    music: ['town', 'route', 'forest', 'lake', 'dungeon'],
     difficulty: {
       wildHpMultiplier: 1.75,
       wildDamageMultiplier: 1.15,
@@ -54,7 +54,7 @@ export const REGIONS: Record<string, RegionDef> = {
     themeId: 'valle-verde',
     mapIds: ['caverna-de-musgo', 'caverna-de-cristal', 'abismo-de-raiz', 'corazon-del-abismo'],
     levelRange: [4, 255],
-    music: ['forest', 'lake'],
+    music: ['cavern', 'abyss'],
     difficulty: {
       wildHpMultiplier: 2.1,
       wildDamageMultiplier: 1.3,
@@ -67,7 +67,7 @@ export const REGIONS: Record<string, RegionDef> = {
     themeId: 'valle-verde',
     mapIds: ['galeria-de-obsidiana', 'trono-de-las-sombras', 'foso-de-los-antiguos', 'santuario-del-vacio'],
     levelRange: [35, 255],
-    music: ['lake'],
+    music: ['abyss', 'sanctum'],
     difficulty: {
       wildHpMultiplier: 2.4,
       wildDamageMultiplier: 1.45,
@@ -80,7 +80,7 @@ export const REGIONS: Record<string, RegionDef> = {
     themeId: 'costa-ambar',
     mapIds: ['ciudad-ambar', 'pantano-ambar', 'ruinas-ambar'],
     levelRange: [1, 25],
-    music: ['town', 'route', 'lake'],
+    music: ['town', 'route', 'ruins'],
     difficulty: {
       wildHpMultiplier: 1.6,
       wildDamageMultiplier: 1.15,
@@ -106,7 +106,7 @@ export const REGIONS: Record<string, RegionDef> = {
       'arena-santuario-abisal',
     ],
     levelRange: [1, 255],
-    music: ['town', 'lake', 'forest'],
+    music: ['dungeon', 'cavern', 'abyss', 'sanctum', 'ruins'],
     difficulty: {
       wildHpMultiplier: 1,
       wildDamageMultiplier: 1,

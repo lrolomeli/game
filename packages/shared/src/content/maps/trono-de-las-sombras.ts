@@ -47,7 +47,7 @@ export const TRONO_DE_LAS_SOMBRAS_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 55,
-  music: 'lake',
+  music: 'sanctum',
   spawn: { x: 3, y: 12, dir: 'right' },
   exits: [
     { x: 0, y: 12, toMapId: 'galeria-de-obsidiana', toX: 38, toY: 12, toDir: 'left', requiredLevel: 1 },

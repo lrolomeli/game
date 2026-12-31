@@ -47,7 +47,7 @@ export const GALERIA_DE_OBSIDIANA_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 35,
-  music: 'lake',
+  music: 'abyss',
   spawn: { x: 3, y: 12, dir: 'right' },
   exits: [
     { x: 0, y: 12, toMapId: 'corazon-del-abismo', toX: 38, toY: 12, toDir: 'left', requiredLevel: 1 },

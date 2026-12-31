@@ -48,7 +48,7 @@ export const ABISMO_DE_RAIZ_MAP: GameMapDef = {
   tiles: buildCave(),
   channels: 2,
   requiredLevel: 14,
-  music: 'lake',
+  music: 'abyss',
   spawn: { x: 3, y: 10, dir: 'right' },
   exits: [
     { x: 0, y: 10, toMapId: 'caverna-de-cristal', toX: 31, toY: 9, toDir: 'left', requiredLevel: 1 },

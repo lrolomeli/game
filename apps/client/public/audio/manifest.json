@@ -1,6 +1,10 @@
 {
   "sourceDir": "../music/out/v2/piano",
-  "importedAt": "2026-12-29T15:16:44.370Z",
+  "sources": [
+    "../music/out/v2/piano",
+    "../music/out/v3/dungeon"
+  ],
+  "importedAt": "2026-12-31T15:28:06.830Z",
   "withWav": false,
   "tracks": [
     {
@@ -11,7 +15,8 @@
       "key": "Sol mayor",
       "durationSec": 280.98,
       "ogg": "piano-town-02.ogg",
-      "wav": null
+      "wav": null,
+      "source": "../music/out/v2/piano"
     },
     {
       "id": "town",
@@ -21,7 +26,8 @@
       "key": "Do mayor",
       "durationSec": 267.91,
       "ogg": "piano-town-01.ogg",
-      "wav": null
+      "wav": null,
+      "source": "../music/out/v2/piano"
     },
     {
       "id": "route",
@@ -31,7 +37,8 @@
       "key": "Fa mayor",
       "durationSec": 295.38,
       "ogg": "piano-night-03.ogg",
-      "wav": null
+      "wav": null,
+      "source": "../music/out/v2/piano"
     },
     {
       "id": "forest",
@@ -41,7 +48,8 @@
       "key": "Re menor",
       "durationSec": 303.16,
       "ogg": "piano-night-01.ogg",
-      "wav": null
+      "wav": null,
+      "source": "../music/out/v2/piano"
     },
     {
       "id": "lake",
@@ -51,7 +59,63 @@
       "key": "Re mayor",
       "durationSec": 250.43,
       "ogg": "chill-town-04.ogg",
-      "wav": null
+      "wav": null,
+      "source": "../music/out/v2/piano"
+    },
+    {
+      "id": "dungeon",
+      "title": "Ecos de la Cripta",
+      "seed": "dungeon-cripta-01",
+      "bpm": 88,
+      "key": "Re menor",
+      "durationSec": 174.55,
+      "ogg": "dungeon-cripta-01.ogg",
+      "wav": null,
+      "source": "../music/out/v3/dungeon"
+    },
+    {
+      "id": "cavern",
+      "title": "Caverna de Ecos",
+      "seed": "dungeon-caverna-01",
+      "bpm": 72,
+      "key": "La menor",
+      "durationSec": 213.33,
+      "ogg": "dungeon-caverna-01.ogg",
+      "wav": null,
+      "source": "../music/out/v3/dungeon"
+    },
+    {
+      "id": "abyss",
+      "title": "Abismo Profundo",
+      "seed": "dungeon-abismo-01",
+      "bpm": 68,
+      "key": "Do menor",
+      "durationSec": 225.88,
+      "ogg": "dungeon-abismo-01.ogg",
+      "wav": null,
+      "source": "../music/out/v3/dungeon"
+    },
+    {
+      "id": "sanctum",
+      "title": "Trono de las Sombras",
+      "seed": "dungeon-santuario-01",
+      "bpm": 112,
+      "key": "Fa menor",
+      "durationSec": 137.14,
+      "ogg": "dungeon-santuario-01.ogg",
+      "wav": null,
+      "source": "../music/out/v3/dungeon"
+    },
+    {
+      "id": "ruins",
+      "title": "Ruinas de Ámbar",
+      "seed": "dungeon-ruinas-01",
+      "bpm": 74,
+      "key": "Sol menor",
+      "durationSec": 207.57,
+      "ogg": "dungeon-ruinas-01.ogg",
+      "wav": null,
+      "source": "../music/out/v3/dungeon"
     }
   ]
 }

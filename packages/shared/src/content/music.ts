@@ -1,7 +1,9 @@
 import type { MusicId, MusicTrackDef } from '../types';
 
 /**
- * Pistas importadas del catálogo local `../music/out/v2/piano`.
+ * Pistas importadas del catálogo local de `../music`:
+ * - villas, rutas y zonas principales: `../music/out/v2/piano`
+ * - mazmorras, cavernas y zonas avanzadas: `../music/out/v3/dungeon`
  * Los OGG viven en `apps/client/public/audio/`; los WAV son opcionales.
  * Para cambiar una zona basta con editar este manifiesto y volver a importar.
  */
@@ -60,6 +62,66 @@ export const MUSIC_TRACKS: Record<MusicId, MusicTrackDef> = {
     ogg: 'chill-town-04.ogg',
     wav: 'chill-town-04.wav',
     durationSec: 250.43,
+  },
+  dungeon: {
+    id: 'dungeon',
+    title: 'Ecos de la Cripta',
+    seed: 'dungeon-cripta-01',
+    bpm: 88,
+    key: 'Re menor',
+    description: 'Tema oscuro y tenso para mazmorras, arenas y criptas.',
+    ogg: 'dungeon-cripta-01.ogg',
+    wav: 'dungeon-cripta-01.wav',
+    durationSec: 174.55,
+    source: '../music/out/v3/dungeon',
+  },
+  cavern: {
+    id: 'cavern',
+    title: 'Caverna de Ecos',
+    seed: 'dungeon-caverna-01',
+    bpm: 72,
+    key: 'La menor',
+    description: 'Ambiente húmedo y resonante para cuevas y galerías.',
+    ogg: 'dungeon-caverna-01.ogg',
+    wav: 'dungeon-caverna-01.wav',
+    durationSec: 213.33,
+    source: '../music/out/v3/dungeon',
+  },
+  abyss: {
+    id: 'abyss',
+    title: 'Abismo Profundo',
+    seed: 'dungeon-abismo-01',
+    bpm: 68,
+    key: 'Do menor',
+    description: 'Pulso grave y opresivo para las profundidades y mapas de nivel alto.',
+    ogg: 'dungeon-abismo-01.ogg',
+    wav: 'dungeon-abismo-01.wav',
+    durationSec: 225.88,
+    source: '../music/out/v3/dungeon',
+  },
+  sanctum: {
+    id: 'sanctum',
+    title: 'Trono de las Sombras',
+    seed: 'dungeon-santuario-01',
+    bpm: 112,
+    key: 'Fa menor',
+    description: 'Tensión ceremonial para santuarios, tronos y desafíos de nivel alto.',
+    ogg: 'dungeon-santuario-01.ogg',
+    wav: 'dungeon-santuario-01.wav',
+    durationSec: 137.14,
+    source: '../music/out/v3/dungeon',
+  },
+  ruins: {
+    id: 'ruins',
+    title: 'Ruinas de Ámbar',
+    seed: 'dungeon-ruinas-01',
+    bpm: 74,
+    key: 'Sol menor',
+    description: 'Piano melancólico para ruinas, santuarios olvidados y zonas avanzadas.',
+    ogg: 'dungeon-ruinas-01.ogg',
+    wav: 'dungeon-ruinas-01.wav',
+    durationSec: 207.57,
+    source: '../music/out/v3/dungeon',
   },
 };
 
