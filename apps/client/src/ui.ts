@@ -47,6 +47,7 @@ import {
   skillManaCost,
   spentSkillPoints,
   xpToNext,
+  type AdminPlayerLocation,
   type CreatureInstance,
   type FriendInfo,
   type Gender,
@@ -118,6 +119,8 @@ export interface UIActions {
   onAdminHeal: () => void;
   onAdminMana: () => void;
   onAdminResources: () => void;
+  onAdminRequestPlayers: () => void;
+  onAdminTeleportToPlayer: (playerId: string) => void;
   onDungeonEnter: (dungeonId: string) => void;
   onChatSend: (text: string) => void;
   onKeybindsChanged: (binds: Record<string, string>) => void;
@@ -673,6 +676,8 @@ export class GameUI {
   private inspectedProfile: PlayerInspectProfile | null = null;
   private knownAccount: { token: string; name: string; channel: number } | null = null;
   private selectedDungeonId: string = DUNGEON_IDS[0];
+  private adminPlayers: AdminPlayerLocation[] = [];
+  private adminPollTimer: number | null = null;
   private chatOpen = false;
   private chatTimers = new Set<number>();
   private chatRoomKey = '';
@@ -1045,6 +1050,8 @@ export class GameUI {
     this.byId('minimap').classList.add('hidden');
     this.byId('prompt').classList.add('hidden');
     this.byId('downed-overlay').classList.add('hidden');
+    this.stopAdminPoll();
+    this.adminPlayers = [];
     this.closeChat();
     this.clearChatLog();
     this.byId('chat-panel').classList.add('hidden');
@@ -1153,6 +1160,11 @@ export class GameUI {
     if (target.closest('#open-admin-btn')) {
       if (this.modal === 'admin') this.closeModal();
       else if (this.modal === 'none') this.openAdmin();
+      return;
+    }
+    const adminGotoBtn = target.closest<HTMLElement>('[data-admin-goto]');
+    if (adminGotoBtn?.dataset.adminGoto) {
+      this.actions.onAdminTeleportToPlayer(adminGotoBtn.dataset.adminGoto);
       return;
     }
     const adminLevelBtn = target.closest<HTMLElement>('[data-admin-level]');
@@ -1698,6 +1710,55 @@ export class GameUI {
     this.modalBusy = false;
     this.renderAdmin();
     this.applyModalVisibility();
+    this.actions.onAdminRequestPlayers();
+    this.startAdminPoll();
+  }
+
+  private startAdminPoll(): void {
+    this.stopAdminPoll();
+    this.adminPollTimer = window.setInterval(() => {
+      if (this.modal === 'admin' && this.profile?.admin) this.actions.onAdminRequestPlayers();
+    }, 1500);
+  }
+
+  private stopAdminPoll(): void {
+    if (this.adminPollTimer !== null) {
+      window.clearInterval(this.adminPollTimer);
+      this.adminPollTimer = null;
+    }
+  }
+
+  private adminPlayersHtml(): string {
+    if (this.adminPlayers.length === 0) {
+      return '<p class="empty-note">No hay otros héroes en línea ahora mismo.</p>';
+    }
+    return this.adminPlayers
+      .map((p) => {
+        const location = p.dungeonName
+          ? `Mazmorra: ${escapeHtml(p.dungeonName)} · Planta ${p.floor ?? 1}`
+          : `${escapeHtml(p.mapName)} · Canal ${p.channel}`;
+        const coords = `(${p.x},${p.y})`;
+        const self = p.id === this.profile?.id;
+        return `<div class="party-row">
+          <div class="party-row-main">
+            <strong>${escapeHtml(p.name)}${self ? ' ♛' : ''}</strong>
+            <span class="lv">${escapeHtml(ROLES[p.role]?.name ?? p.role)} · Nv. ${p.level}${p.downed ? ' · CAÍDO' : ''}</span>
+            <span class="lv">${location} · ${coords}</span>
+          </div>
+          <div class="party-row-actions">
+            ${self ? '<span class="lv">Tú</span>' : `<button type="button" class="btn small" data-admin-goto="${escapeHtml(p.id)}">Ir</button>`}
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  updateAdminPlayers(players: AdminPlayerLocation[]): void {
+    this.adminPlayers = [...players];
+    if (this.modal === 'admin') {
+      const container = this.byId('admin-players-list');
+      if (container) container.innerHTML = this.adminPlayersHtml();
+    }
   }
 
   private renderAdmin(): void {
@@ -1713,7 +1774,7 @@ export class GameUI {
         </div>
         <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
       </div>
-      <p class="modal-lead">Control total de pruebas: cambia tu nivel, activa la invulnerabilidad, limpia la sala o recibe recursos. Para viajar abre el mapa (<kbd>G</kbd>) y haz doble clic en cualquier nodo, incluidas las mazmorras.</p>
+      <p class="modal-lead">Control total de pruebas: cambia tu nivel, activa la invulnerabilidad, limpia la sala o recibe recursos. Para viajar abre el mapa (<kbd>G</kbd>) y haz doble clic en cualquier nodo, o usa la lista de héroes en línea para ver dónde están y viajar junto a ellos.</p>
       <section class="admin-section">
         <h3 class="section-title">Nivel del personaje</h3>
         <div class="admin-row">
@@ -1744,6 +1805,10 @@ export class GameUI {
           <button type="button" class="btn small" data-admin-mana>Restaurar maná</button>
           <button type="button" class="btn gold small" data-admin-resources>Dar recursos</button>
         </div>
+      </section>
+      <section class="admin-section">
+        <h3 class="section-title">Héroes en línea · ver ubicación y viajar junto a ellos</h3>
+        <div id="admin-players-list" class="party-list">${this.adminPlayersHtml()}</div>
       </section>`;
   }
 
@@ -1930,6 +1995,7 @@ export class GameUI {
 
   closeModal(): void {
     if (this.modal === 'none') return;
+    this.stopAdminPoll();
     this.modal = 'none';
     this.modalBusy = false;
     this.applyModalVisibility();
@@ -1938,6 +2004,7 @@ export class GameUI {
   /** Cierra cualquier modal abierto al cambiar de mapa (p. ej. al entrar en una mazmorra). */
   closeModalOnMapChange(): void {
     if (this.modal === 'none' || this.modal === 'result') return;
+    this.stopAdminPoll();
     this.modal = 'none';
     this.modalBusy = false;
     this.applyModalVisibility();

@@ -10,6 +10,7 @@ import type {
   FriendInfo,
   Gender,
   InstantEffectKind,
+  MapId,
   NodeState,
   PartySnapshot,
   PlayerEffectState,
@@ -80,6 +81,8 @@ export type ClientMessage =
   | { type: 'admin:god'; enabled: boolean }
   | { type: 'admin:killAll' }
   | { type: 'admin:teleport'; mapId: string }
+  | { type: 'admin:players' }
+  | { type: 'admin:teleportToPlayer'; playerId: string }
   | { type: 'admin:heal' }
   | { type: 'admin:mana' }
   | { type: 'admin:resources' };
@@ -180,6 +183,21 @@ export interface AbilityCastMessage {
   skillName?: string;
 }
 
+export interface AdminPlayerLocation {
+  id: string;
+  name: string;
+  role: RoleId;
+  level: number;
+  mapId: MapId;
+  mapName: string;
+  dungeonName?: string;
+  floor?: number;
+  channel: number;
+  x: number;
+  y: number;
+  downed: boolean;
+}
+
 export type ServerMessage =
   | WelcomeMessage
   | MapChangedMessage
@@ -218,6 +236,7 @@ export type ServerMessage =
   | { type: 'dungeon:result'; result: DungeonResultSummary }
   | { type: 'friends:updated'; friends: FriendInfo[] }
   | { type: 'player:profile'; profile: PlayerInspectProfile }
+  | { type: 'admin:players'; players: AdminPlayerLocation[] }
   | { type: 'summon:spawned'; summon: SummonSnapshot }
   | { type: 'summon:removed'; summonId: string; reason: 'expired' | 'run-ended' | 'replaced' | 'defeated' | 'recalled' }
   | { type: 'summon:moved'; summonId: string; x: number; y: number }
@@ -420,6 +439,13 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'admin:teleport':
       if (!isString(input.mapId, 80)) return null;
       return { type: 'admin:teleport', mapId: input.mapId };
+
+    case 'admin:players':
+      return { type: 'admin:players' };
+
+    case 'admin:teleportToPlayer':
+      if (!isString(input.playerId, 80)) return null;
+      return { type: 'admin:teleportToPlayer', playerId: input.playerId };
 
     case 'admin:heal':
       return { type: 'admin:heal' };

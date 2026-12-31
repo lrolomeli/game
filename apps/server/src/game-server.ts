@@ -793,6 +793,12 @@ export class GameServer {
         case 'admin:teleport':
           this.handleAdminTeleport(session, message.mapId);
           break;
+        case 'admin:players':
+          this.handleAdminPlayers(session);
+          break;
+        case 'admin:teleportToPlayer':
+          this.handleAdminTeleportToPlayer(session, message.playerId);
+          break;
         case 'admin:heal':
           this.handleAdminHeal(session);
           break;
@@ -982,6 +988,130 @@ export class GameServer {
     const channel = Math.min(Math.max(1, profile.channel), map.channels);
     this.relocatePlayer(session, mapId, channel, map.spawn.x, map.spawn.y, map.spawn.dir);
     this.sendNotice(session, `Administrador: teletransportado a ${map.name}.`, 'good');
+  }
+
+  private handleAdminPlayers(session: Session): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    const players = [...this.activeByPlayerId.values()]
+      .map((other) => other.profile)
+      .filter((other): other is PlayerProfile => Boolean(other))
+      .map((other) => {
+        const run = this.runOf(other.id);
+        return {
+          id: other.id,
+          name: other.name,
+          role: other.role,
+          level: other.level,
+          mapId: other.mapId,
+          mapName: getMap(other.mapId).name,
+          ...(run ? { dungeonName: run.def.name, floor: run.floorIndex } : {}),
+          channel: other.channel,
+          x: other.x,
+          y: other.y,
+          downed: other.downed,
+        };
+      })
+      .sort((a, b) => (a.mapName + a.name).localeCompare(b.mapName + b.name));
+    this.send(session, { type: 'admin:players', players });
+  }
+
+  private findAdminTeleportSpot(
+    map: GameMapDef,
+    target: PlayerProfile,
+    room: Room | null,
+  ): TilePos {
+    const occupied = (x: number, y: number): boolean => {
+      if (room?.wilds && this.wildAt(room, x, y)) return true;
+      if (room) {
+        for (const other of room.sessions.values()) {
+          const p = other.profile;
+          if (p && p.x === x && p.y === y) return true;
+        }
+      }
+      return false;
+    };
+    const offsets: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+      [0, 0],
+    ];
+    for (const [dx, dy] of offsets) {
+      const x = target.x + dx;
+      const y = target.y + dy;
+      if (!isWalkable(map, x, y) || exitAt(map, x, y)) continue;
+      if (dx === 0 && dy === 0) continue;
+      if (occupied(x, y)) continue;
+      return { x, y };
+    }
+    if (isWalkable(map, target.x, target.y) && !occupied(target.x, target.y)) {
+      return { x: target.x, y: target.y };
+    }
+    return { x: map.spawn.x, y: map.spawn.y };
+  }
+
+  private handleAdminTeleportToPlayer(session: Session, playerId: string): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    const target = this.activeByPlayerId.get(playerId);
+    const targetProfile = target?.profile;
+    if (!target || !targetProfile) {
+      this.sendError(session, 'PLAYER_NOT_FOUND', 'Ese héroe ya no está en línea.');
+      return;
+    }
+    if (targetProfile.id === profile.id) {
+      this.sendNotice(session, 'Ya estás en tu propia ubicación.', 'info');
+      return;
+    }
+    const targetMap = getMap(targetProfile.mapId);
+    const targetRoom = target.roomKey ? this.rooms.get(target.roomKey) ?? null : null;
+    const targetRun = targetRoom ? this.dungeonRuns.get(targetRoom.key) ?? null : null;
+    if (targetRun && targetRoom) {
+      this.abandonAdminDungeon(session);
+      this.leaveCurrentRoom(session);
+      const spot = this.findAdminTeleportSpot(targetMap, targetProfile, targetRoom);
+      profile.mapId = targetRoom.mapId;
+      profile.channel = targetRoom.channel;
+      profile.x = spot.x;
+      profile.y = spot.y;
+      profile.dir = targetProfile.dir;
+      profile.downed = false;
+      if (profile.hp <= 0) profile.hp = profile.maxHp;
+      targetRoom.sessions.set(profile.id, session);
+      session.roomKey = targetRoom.key;
+      this.runByPlayer.set(profile.id, targetRoom.key);
+      this.commitProfile(session);
+      this.sendProfile(session);
+      this.broadcast(targetRoom, { type: 'player:joined', player: toPublicPlayer(profile) }, profile.id);
+      this.send(session, {
+        type: 'map:changed',
+        room: this.roomSnapshot(targetRoom, profile.id),
+        serverTime: Date.now(),
+      });
+      this.sendDungeonState(targetRoom, targetRun);
+      this.sendNotice(
+        session,
+        `Administrador: teletransportado junto a ${targetProfile.name} en ${targetRun.def.name}.`,
+        'good',
+      );
+      return;
+    }
+    if (targetMap.instanceOnly) {
+      this.sendError(session, 'INSTANCE_MAP', `${targetProfile.name} está en una instancia en la que no se puede entrar.`);
+      return;
+    }
+    this.abandonAdminDungeon(session);
+    const channel = Math.min(Math.max(1, targetProfile.channel), targetMap.channels);
+    const spot = this.findAdminTeleportSpot(targetMap, targetProfile, targetRoom);
+    this.runByPlayer.delete(profile.id);
+    this.relocatePlayer(session, targetProfile.mapId, channel, spot.x, spot.y, targetProfile.dir);
+    this.sendNotice(session, `Administrador: teletransportado junto a ${targetProfile.name}.`, 'good');
   }
 
   private handleAdminHeal(session: Session): void {

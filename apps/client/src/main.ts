@@ -185,6 +185,12 @@ class App implements GameBridge {
       onAdminResources: () => {
         this.send({ type: 'admin:resources' });
       },
+      onAdminRequestPlayers: () => {
+        this.send({ type: 'admin:players' });
+      },
+      onAdminTeleportToPlayer: (playerId) => {
+        this.send({ type: 'admin:teleportToPlayer', playerId });
+      },
       onKeybindsChanged: (binds) => {
         this.keybinds = { ...binds };
       },
@@ -472,6 +478,10 @@ class App implements GameBridge {
         this.events.emit(EVENTS.playerMoved, message);
         break;
       }
+
+      case 'admin:players':
+        this.ui.updateAdminPlayers(message.players);
+        break;
 
       case 'chat:message':
         this.ui.pushChatMessage(message);
