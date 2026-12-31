@@ -122,7 +122,9 @@ export function isWalkable(map: GameMapDef, x: number, y: number): boolean {
   const ch = tileAt(map, x, y);
   if (ch === null) return false;
   if (!TILE_BY_CHAR[ch].walkable) return false;
-  if (npcAt(map, x, y)) return false;
+  const npc = npcAt(map, x, y);
+  // El Guía de Salida no bloquea el paso: se puede hablar con él por doble clic desde cualquier punto.
+  if (npc && npc.kind !== 'dungeon-exit') return false;
   if (nodeAt(map, x, y)) return false;
   return true;
 }
