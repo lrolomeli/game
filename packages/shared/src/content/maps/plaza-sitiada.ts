@@ -68,7 +68,7 @@ export const PLAZA_SITIADA_MAP: GameMapDef = {
   music: 'dungeon',
   spawn: { x: 11, y: 12, dir: 'up' },
   exits: [],
-  npcs: [],
+  npcs: [{ id: 'salida-plaza-sitiada', name: 'Guía de Salida', kind: 'dungeon-exit', x: 12, y: 12, sprite: 'npc_hermit' }],
   nodes: [],
   encounterTable: [],
   maxWild: 0,

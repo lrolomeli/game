@@ -121,7 +121,9 @@ export interface UIActions {
   onAdminResources: () => void;
   onAdminRequestPlayers: () => void;
   onAdminTeleportToPlayer: (playerId: string) => void;
+  onAdminTeleportPlayerToMe: (playerId: string) => void;
   onDungeonEnter: (dungeonId: string) => void;
+  onDungeonLeave: () => void;
   onChatSend: (text: string) => void;
   onKeybindsChanged: (binds: Record<string, string>) => void;
 }
@@ -143,6 +145,7 @@ type ModalKind =
   | 'party'
   | 'trainer'
   | 'dungeon'
+  | 'leave-dungeon'
   | 'result'
   | 'worldmap'
   | 'friends'
@@ -625,6 +628,9 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
   <div id="dungeon-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dungeon-title">
     <div class="modal-card panel dungeon-card" id="dungeon-card"></div>
   </div>
+  <div id="leave-dungeon-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="leave-dungeon-title">
+    <div class="modal-card panel" id="leave-dungeon-card"></div>
+  </div>
 
   <div id="result-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="result-title">
     <div class="modal-card panel result-card" id="result-card"></div>
@@ -976,6 +982,7 @@ export class GameUI {
           id === 'party-modal' ||
           id === 'trainer-modal' ||
           id === 'dungeon-modal' ||
+          id === 'leave-dungeon-modal' ||
           id === 'result-modal'
         ) {
           this.closeModal();
@@ -1167,6 +1174,11 @@ export class GameUI {
       this.actions.onAdminTeleportToPlayer(adminGotoBtn.dataset.adminGoto);
       return;
     }
+    const adminBringBtn = target.closest<HTMLElement>('[data-admin-bring]');
+    if (adminBringBtn?.dataset.adminBring) {
+      this.actions.onAdminTeleportPlayerToMe(adminBringBtn.dataset.adminBring);
+      return;
+    }
     const adminLevelBtn = target.closest<HTMLElement>('[data-admin-level]');
     if (adminLevelBtn?.dataset.adminLevel) {
      this.actions.onAdminSetLevel(Number(adminLevelBtn.dataset.adminLevel));
@@ -1243,6 +1255,11 @@ export class GameUI {
     const kick = target.closest<HTMLElement>('[data-party-kick]');
     if (kick?.dataset.partyKick) {
       this.actions.onPartyKick(kick.dataset.partyKick);
+      return;
+    }
+    if (target.closest('[data-leave-dungeon-confirm]')) {
+      this.closeModal();
+      this.actions.onDungeonLeave();
       return;
     }
     if (target.closest('[data-dungeon-enter]')) {
@@ -1459,6 +1476,7 @@ export class GameUI {
         this.modal === 'party' ||
         this.modal === 'trainer' ||
         this.modal === 'dungeon' ||
+        this.modal === 'leave-dungeon' ||
         this.modal === 'result'
       ) {
         event.preventDefault();
@@ -1601,6 +1619,7 @@ export class GameUI {
     this.byId('party-modal').classList.toggle('hidden', this.modal !== 'party');
     this.byId('trainer-modal').classList.toggle('hidden', this.modal !== 'trainer');
     this.byId('dungeon-modal').classList.toggle('hidden', this.modal !== 'dungeon');
+    this.byId('leave-dungeon-modal').classList.toggle('hidden', this.modal !== 'leave-dungeon');
     this.byId('result-modal').classList.toggle('hidden', this.modal !== 'result');
     this.byId('disconnect-modal').classList.toggle('hidden', !this.disconnected);
     if (this.modal === 'none' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -1643,6 +1662,9 @@ export class GameUI {
         break;
       case 'dungeon':
         this.renderDungeonModal();
+        break;
+      case 'leave-dungeon':
+        this.renderLeaveDungeonModal();
         break;
       case 'result':
         this.renderResultModal();
@@ -1746,7 +1768,7 @@ export class GameUI {
             <span class="lv">${location} · ${coords}</span>
           </div>
           <div class="party-row-actions">
-            ${self ? '<span class="lv">Tú</span>' : `<button type="button" class="btn small" data-admin-goto="${escapeHtml(p.id)}">Ir</button>`}
+            ${self ? '<span class="lv">Tú</span>' : `<button type="button" class="btn small" data-admin-goto="${escapeHtml(p.id)}">Ir</button> <button type="button" class="btn small" data-admin-bring="${escapeHtml(p.id)}">Traer</button>`}
           </div>
         </div>`;
       })
@@ -1807,7 +1829,7 @@ export class GameUI {
         </div>
       </section>
       <section class="admin-section">
-        <h3 class="section-title">Héroes en línea · ver ubicación y viajar junto a ellos</h3>
+        <h3 class="section-title">Héroes en línea · «Ir» viaja junto a ellos, «Traer» los traslada a tu lado</h3>
         <div id="admin-players-list" class="party-list">${this.adminPlayersHtml()}</div>
       </section>`;
   }
@@ -1991,6 +2013,36 @@ export class GameUI {
     this.modalBusy = false;
     this.renderDungeonModal();
     this.applyModalVisibility();
+  }
+
+  openLeaveDungeon(): void {
+    if (!this.profile) return;
+    this.modal = 'leave-dungeon';
+    this.modalBusy = false;
+    this.renderLeaveDungeonModal();
+    this.applyModalVisibility();
+  }
+
+  private renderLeaveDungeonModal(): void {
+    const card = this.byId('leave-dungeon-card');
+    const dungeonName = this.dungeon?.name;
+    card.innerHTML = `
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">GUÍA DE SALIDA</p>
+          <h2 id="leave-dungeon-title">¿Quieres salir de la mazmorra?</h2>
+        </div>
+        <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <p class="modal-lead">${
+        dungeonName
+          ? `Volverás al lugar desde el que entraste en <strong>${escapeHtml(dungeonName)}</strong>.`
+          : 'Volverás al lugar desde el que entraste en la mazmorra.'
+      } Si estás en party, la incursión seguirá para el resto de héroes.</p>
+      <div class="shop-actions">
+        <button type="button" class="btn primary big" data-leave-dungeon-confirm>Sí, salir</button>
+        <button type="button" class="btn small" data-close-modal>No, quedarme</button>
+      </div>`;
   }
 
   closeModal(): void {

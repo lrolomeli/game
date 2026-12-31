@@ -228,6 +228,8 @@ export class WorldScene extends Phaser.Scene {
   private promptHidden = true;
   private lastRemoteClickId: string | null = null;
   private lastRemoteClickAt = 0;
+  private lastNpcClickId: string | null = null;
+  private lastNpcClickAt = 0;
   private readonly pressedKeys = new Set<string>();
   private keyQueue: string[] = [];
 
@@ -648,9 +650,37 @@ export class WorldScene extends Phaser.Scene {
 
     for (const npc of map.npcs) {
       const pos = this.tilePosition(npc.x, npc.y);
-      this.add.image(pos.x, pos.y, npc.sprite).setOrigin(0.5, 1).setDepth(2);
+      const npcImage = this.add.image(pos.x, pos.y, npc.sprite).setOrigin(0.5, 1).setDepth(2);
+      npcImage.setInteractive();
+      npcImage.on('pointerdown', () => {
+        const now = this.time.now;
+        if (this.lastNpcClickId === npc.id && now - this.lastNpcClickAt <= 360) {
+          this.lastNpcClickId = null;
+          this.lastNpcClickAt = 0;
+          this.bridge.interact({
+            kind: 'npc',
+            id: npc.id,
+            npcKind: npc.kind,
+            label: npc.name,
+            ...(npc.dungeonId ? { dungeonId: npc.dungeonId } : {}),
+          });
+          return;
+        }
+        this.lastNpcClickId = npc.id;
+        this.lastNpcClickAt = now;
+      });
       const shortName =
-        npc.kind === 'board' ? 'Tablón' : npc.kind === 'shop' ? 'Bazar' : npc.kind === 'trainer' ? 'Maestra' : npc.kind === 'dungeon' ? 'Capitán' : npc.name;
+        npc.kind === 'board'
+          ? 'Tablón'
+          : npc.kind === 'shop'
+            ? 'Bazar'
+            : npc.kind === 'trainer'
+              ? 'Maestra'
+              : npc.kind === 'dungeon'
+                ? 'Capitán'
+                : npc.kind === 'dungeon-exit'
+                  ? 'Salida'
+                  : npc.name;
       this.makeLabel(shortName, '#f4ead2', 22, 0.24)
         .setPosition(pos.x, pos.y - 22)
         .setDepth(2);
@@ -3753,7 +3783,9 @@ export class WorldScene extends Phaser.Scene {
                 ? `Maestra Eira: prueba del ${ROLES[profile.role].name}`
                 : npc.kind === 'dungeon'
                   ? `${npc.name}: entrar en la mazmorra`
-                  : 'Forja: mejorar arma';
+                  : npc.kind === 'dungeon-exit'
+                    ? `Hablar con ${npc.name}: salir de la mazmorra`
+                    : 'Forja: mejorar arma';
       return {
         kind: 'npc',
         id: npc.id,

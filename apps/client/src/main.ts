@@ -191,6 +191,9 @@ class App implements GameBridge {
       onAdminTeleportToPlayer: (playerId) => {
         this.send({ type: 'admin:teleportToPlayer', playerId });
       },
+      onAdminTeleportPlayerToMe: (playerId) => {
+        this.send({ type: 'admin:teleportPlayerToMe', playerId });
+      },
       onKeybindsChanged: (binds) => {
         this.keybinds = { ...binds };
       },
@@ -205,6 +208,9 @@ class App implements GameBridge {
       },
       onChatSend: (text) => {
         this.send({ type: 'chat:send', text });
+      },
+      onDungeonLeave: () => {
+        this.send({ type: 'dungeon:leave' });
       },
       onDungeonEnter: (dungeonId) => {
         this.send({ type: 'dungeon:enter', dungeonId });
@@ -853,6 +859,7 @@ class App implements GameBridge {
       else if (target.npcKind === 'shop') this.ui.openShop('shop');
       else if (target.npcKind === 'trainer') this.ui.openTrainer();
       else if (target.npcKind === 'dungeon') this.ui.openDungeon(target.dungeonId);
+      else if (target.npcKind === 'dungeon-exit') this.ui.openLeaveDungeon();
       else this.ui.openShop('forge');
     }
   }

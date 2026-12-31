@@ -73,6 +73,7 @@ export type ClientMessage =
   | { type: 'party:leave' }
   | { type: 'party:kick'; playerId: string }
   | { type: 'dungeon:enter'; dungeonId: string }
+  | { type: 'dungeon:leave' }
   | { type: 'friend:add'; targetName: string }
   | { type: 'friend:remove'; friendId: string }
   | { type: 'player:inspect'; playerId: string }
@@ -83,6 +84,7 @@ export type ClientMessage =
   | { type: 'admin:teleport'; mapId: string }
   | { type: 'admin:players' }
   | { type: 'admin:teleportToPlayer'; playerId: string }
+  | { type: 'admin:teleportPlayerToMe'; playerId: string }
   | { type: 'admin:heal' }
   | { type: 'admin:mana' }
   | { type: 'admin:resources' };
@@ -406,6 +408,9 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
       if (!isString(input.dungeonId, 80)) return null;
       return { type: 'dungeon:enter', dungeonId: input.dungeonId };
 
+    case 'dungeon:leave':
+      return { type: 'dungeon:leave' };
+
     case 'friend:add': {
       if (typeof input.targetName !== 'string' || input.targetName.length > 64) return null;
       const targetName = input.targetName.trim();
@@ -446,6 +451,10 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'admin:teleportToPlayer':
       if (!isString(input.playerId, 80)) return null;
       return { type: 'admin:teleportToPlayer', playerId: input.playerId };
+
+    case 'admin:teleportPlayerToMe':
+      if (!isString(input.playerId, 80)) return null;
+      return { type: 'admin:teleportPlayerToMe', playerId: input.playerId };
 
     case 'admin:heal':
       return { type: 'admin:heal' };

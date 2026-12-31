@@ -448,6 +448,36 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       }
     }
 
+    // Guía de salida junto al punto de aparición: permite abandonar la incursión.
+    let exitSpot: TilePos | null = null;
+    let bestScore = -1;
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ] as const) {
+      const ex = spawn.x + dx;
+      const ey = spawn.y + dy;
+      if (ex < 1 || ey < 1 || ex >= w - 1 || ey >= h - 1) continue;
+      if (isBlocked(grid[ey][ex])) continue;
+      if (points.some((p) => p.x === ex && p.y === ey)) continue;
+      let score = 0;
+      for (const [ox, oy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const nx = ex + ox;
+        const ny = ey + oy;
+        if (nx >= 1 && ny >= 1 && nx < w - 1 && ny < h - 1 && !isBlocked(grid[ny][nx])) score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        exitSpot = { x: ex, y: ey };
+      }
+    }
     const tile = (char: TileChar): TileChar => char;
     void tile;
     const map: GameMapDef = {
@@ -466,7 +496,9 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       music: cfg.music,
       spawn: { x: spawn.x, y: spawn.y, dir: 'up' },
       exits: [],
-      npcs: [],
+      npcs: exitSpot
+        ? [{ id: `salida-${cfg.mapId}`, name: 'Guía de Salida', kind: 'dungeon-exit', x: exitSpot.x, y: exitSpot.y, sprite: 'npc_hermit' }]
+        : [],
       nodes: [],
       encounterTable: [],
       maxWild: 0,
@@ -521,7 +553,9 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       music: cfg.music,
       spawn,
       exits: [],
-      npcs: [],
+      npcs: [
+        { id: `salida-${cfg.mapId}`, name: 'Guía de Salida', kind: 'dungeon-exit', x: Math.min(w - 2, spawn.x + 1), y: spawn.y, sprite: 'npc_hermit' },
+      ],
       nodes: [],
       encounterTable: [],
       maxWild: 0,

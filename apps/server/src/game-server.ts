@@ -754,6 +754,9 @@ export class GameServer {
         case 'ability:cast':
           this.handleAbilityCast(session, message.skillId, message.dir);
           break;
+        case 'dungeon:leave':
+          this.handleDungeonLeave(session);
+          break;
         case 'party:invite':
           this.handlePartyInvite(session, message.targetName);
           break;
@@ -798,6 +801,9 @@ export class GameServer {
           break;
         case 'admin:teleportToPlayer':
           this.handleAdminTeleportToPlayer(session, message.playerId);
+          break;
+        case 'admin:teleportPlayerToMe':
+          this.handleAdminTeleportPlayerToMe(session, message.playerId);
           break;
         case 'admin:heal':
           this.handleAdminHeal(session);
@@ -1114,6 +1120,56 @@ export class GameServer {
     this.sendNotice(session, `Administrador: teletransportado junto a ${targetProfile.name}.`, 'good');
   }
 
+  /** Trae a otro héroe junto al administrador (al mundo abierto o a su misma incursión). */
+  private handleAdminTeleportPlayerToMe(session: Session, playerId: string): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    const target = this.activeByPlayerId.get(playerId);
+    const targetProfile = target?.profile;
+    if (!target || !targetProfile) {
+      this.sendError(session, 'PLAYER_NOT_FOUND', 'Ese héroe ya no está en línea.');
+      return;
+    }
+    if (targetProfile.id === profile.id) {
+      this.sendNotice(session, 'Ya estás en tu propia ubicación.', 'info');
+      return;
+    }
+    const adminRoom = session.roomKey ? this.rooms.get(session.roomKey) ?? null : null;
+    const adminRun = adminRoom ? this.dungeonRuns.get(adminRoom.key) ?? null : null;
+    const adminMap = getMap(profile.mapId);
+    if (adminRun && adminRoom) {
+      this.abandonAdminDungeon(target);
+      this.leaveCurrentRoom(target);
+      const spot = this.findAdminTeleportSpot(adminMap, profile, adminRoom);
+      targetProfile.mapId = adminRoom.mapId;
+      targetProfile.channel = adminRoom.channel;
+      targetProfile.x = spot.x;
+      targetProfile.y = spot.y;
+      targetProfile.dir = profile.dir;
+      targetProfile.downed = false;
+      if (targetProfile.hp <= 0) targetProfile.hp = Math.max(1, targetProfile.maxHp);
+      adminRoom.sessions.set(targetProfile.id, target);
+      target.roomKey = adminRoom.key;
+      this.runByPlayer.set(targetProfile.id, adminRoom.key);
+      this.commitProfile(target);
+      this.sendProfile(target);
+      this.broadcast(adminRoom, { type: 'player:joined', player: toPublicPlayer(targetProfile) }, targetProfile.id);
+      this.send(target, {
+        type: 'map:changed',
+        room: this.roomSnapshot(adminRoom, targetProfile.id),
+        serverTime: Date.now(),
+      });
+      this.sendDungeonState(adminRoom, adminRun);
+    } else {
+      this.abandonAdminDungeon(target);
+      const spot = this.findAdminTeleportSpot(adminMap, profile, adminRoom);
+      this.runByPlayer.delete(targetProfile.id);
+      this.relocatePlayer(target, profile.mapId, profile.channel, spot.x, spot.y, profile.dir);
+    }
+    this.sendNotice(target, `Un administrador te ha trasladado junto a ${profile.name}.`, 'warn');
+    this.sendNotice(session, `Administrador: has trasladado a ${targetProfile.name} junto a ti.`, 'good');
+  }
+
   private handleAdminHeal(session: Session): void {
     const profile = this.requireAdmin(session);
     if (!profile) return;
@@ -1393,10 +1449,11 @@ export class GameServer {
     return undefined;
   }
 
+  /** Los NPCs se usan con doble clic: basta con que estén en el mapa actual. */
   private nearNpc(session: Session, kind: 'board' | 'healer' | 'shop' | 'forge' | 'trainer' | 'dungeon') {
     const profile = session.profile!;
     const map = getMap(profile.mapId);
-    return map.npcs.find((npc) => npc.kind === kind && isAdjacent(profile, npc)) ?? null;
+    return map.npcs.find((npc) => npc.kind === kind) ?? null;
   }
 
   /* ---------------------------------- Partys ---------------------------------- */
@@ -2757,6 +2814,55 @@ export class GameServer {
       })),
     };
     this.send(session, { type: 'player:profile', profile: inspect });
+  }
+
+  /** Abandona la incursión actual desde el Guía de Salida; el resto de la party puede continuar. */
+  private handleDungeonLeave(session: Session): void {
+    const profile = session.profile;
+    if (!profile) return;
+    const runKey = this.runByPlayer.get(profile.id);
+    const run = runKey ? this.dungeonRuns.get(runKey) : null;
+    const room = run ? this.rooms.get(run.roomKey) ?? null : null;
+    if (!run || !room) {
+      this.sendError(session, 'NOT_IN_DUNGEON', 'No estás dentro de ninguna mazmorra.');
+      return;
+    }
+    const ret = run.returns.get(profile.id);
+    const town = MAPS['villa-raiz'];
+    const returnTarget =
+      ret && !getMap(ret.mapId).instanceOnly
+        ? ret
+        : {
+            mapId: 'villa-raiz' as const,
+            channel: Math.min(profile.channel, town.channels),
+            x: town.spawn.x,
+            y: town.spawn.y,
+            dir: town.spawn.dir,
+          };
+    const others = [...room.sessions.values()].filter((other) => other !== session && other.profile);
+    this.removeSummonsOfOwner(room, profile.id, 'run-ended');
+    this.leaveCurrentRoom(session);
+    this.runByPlayer.delete(profile.id);
+    run.returns.delete(profile.id);
+    profile.downed = false;
+    if (profile.hp <= 0) profile.hp = Math.max(1, profile.maxHp);
+    this.clearEffects(session);
+    if (others.length > 0) {
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} ha abandonado la mazmorra. La incursión continúa para el resto.`,
+        tone: 'info',
+      });
+      this.sendDungeonState(room, run);
+    } else {
+      run.phase = 'defeat';
+      this.dungeonRuns.delete(run.roomKey);
+      room.wilds.clear();
+      room.summons.clear();
+      this.rooms.delete(run.roomKey);
+    }
+    this.relocatePlayer(session, returnTarget.mapId, returnTarget.channel, returnTarget.x, returnTarget.y, returnTarget.dir);
+    this.sendNotice(session, `Has salido de ${run.def.name}.`, 'good');
   }
 
   private handleDungeonEnter(session: Session, dungeonId: string, fromPortal = false, forceSolo = false): void {
