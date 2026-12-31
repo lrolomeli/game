@@ -14,7 +14,7 @@ import type {
   WeaponId,
 } from '@game/shared';
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS players (
@@ -102,6 +102,19 @@ CREATE TABLE IF NOT EXISTS friends (
   PRIMARY KEY(player_id, friend_id)
 );
 CREATE INDEX IF NOT EXISTS idx_friends_player ON friends(player_id);
+
+CREATE TABLE IF NOT EXISTS parties (
+  id TEXT PRIMARY KEY,
+  leader_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS party_members (
+  player_id TEXT PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,
+  party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+  joined_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_party_members_party ON party_members(party_id);
 `;
 
 interface PlayerRow {
@@ -785,6 +798,54 @@ export class GameDatabase {
     const result: Record<string, number> = {};
     for (const row of rows) result[row.dungeon_id] = row.clears;
     return result;
+  }
+
+  /** Carga las partys persistentes (sobreviven a reinicios y desconexiones). */
+  getParties(): Array<{ id: string; leaderId: string; memberIds: string[] }> {
+    const rows = this.db
+      .prepare('SELECT id, leader_id FROM parties ORDER BY created_at, id')
+      .all() as unknown as Array<{ id: string; leader_id: string }>;
+    const memberStmt = this.db.prepare(
+      'SELECT player_id FROM party_members WHERE party_id = ? ORDER BY joined_at, player_id',
+    );
+    const result: Array<{ id: string; leaderId: string; memberIds: string[] }> = [];
+    for (const row of rows) {
+      const memberRows = memberStmt.all(row.id) as unknown as Array<{ player_id: string }>;
+      const memberIds = memberRows.map((m) => m.player_id);
+      if (memberIds.length === 0) continue;
+      const leaderId = memberIds.includes(row.leader_id) ? row.leader_id : memberIds[0]!;
+      result.push({ id: row.id, leaderId, memberIds });
+    }
+    return result;
+  }
+
+  saveParty(party: { id: string; leaderId: string; memberIds: string[] }, now: number = Date.now()): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO parties (id, leader_id, created_at) VALUES (?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET leader_id = excluded.leader_id`,
+        )
+        .run(party.id, party.leaderId, now);
+      this.db.prepare('DELETE FROM party_members WHERE party_id = ?').run(party.id);
+      const removeOther = this.db.prepare('DELETE FROM party_members WHERE player_id = ?');
+      const insert = this.db.prepare(
+        'INSERT INTO party_members (player_id, party_id, joined_at) VALUES (?, ?, ?)',
+      );
+      for (const playerId of party.memberIds) {
+        removeOther.run(playerId);
+        insert.run(playerId, party.id, now);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  deleteParty(partyId: string): void {
+    this.db.prepare('DELETE FROM parties WHERE id = ?').run(partyId);
   }
 
   /** Añade una amistad mutua (dos filas) sin duplicar. */

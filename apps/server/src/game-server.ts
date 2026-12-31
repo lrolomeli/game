@@ -251,6 +251,8 @@ interface Party {
   memberIds: string[];
   /** Invitaciones pendientes: objetivo → quién invitó y cuándo expira. */
   pending: Map<string, { fromId: string; expiresAt: number }>;
+  /** Última ficha conocida de miembros desconectados (nombre, rol, nivel, mapa). */
+  cached: Map<string, { name: string; role: RoleId; level: number; mapId: MapId; channel: number }>;
 }
 
 interface DungeonRun {
@@ -500,6 +502,7 @@ export class GameServer {
     this.overrideSpawnInterval = options.spawnIntervalMs ?? null;
     this.overrideWildTtl = options.wildTtlMs ?? null;
     this.db = new GameDatabase(options.dbPath ?? 'data/game.sqlite');
+    this.loadPersistedParties();
     this.staticHandler = createStaticHandler(options.clientDist ?? null);
     this.httpServer = createServer((req, res) => this.handleHttp(req, res));
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
@@ -842,7 +845,17 @@ export class GameServer {
         }
       }
       const party = this.partyOf(profile.id);
-      if (party) this.removeMemberFromParty(party, profile.id);
+      if (party) {
+        // La party permanece (también tras reinicios): el miembro queda como desconectado.
+        party.cached.set(profile.id, {
+          name: profile.name,
+          role: profile.role,
+          level: profile.level,
+          mapId: profile.mapId,
+          channel: profile.channel,
+        });
+        this.pushParty(party);
+      }
     }
     this.leaveCurrentRoom(session);
     if (profile) {
@@ -1484,6 +1497,43 @@ export class GameServer {
 
   /* ---------------------------------- Partys ---------------------------------- */
 
+  private loadPersistedParties(): void {
+    for (const row of this.db.getParties()) {
+      const memberIds: string[] = [];
+      const cached: Party['cached'] = new Map();
+      for (const memberId of row.memberIds) {
+        const profile = this.db.getPlayer(memberId);
+        if (!profile) continue;
+        memberIds.push(memberId);
+        cached.set(memberId, {
+          name: profile.name,
+          role: profile.role,
+          level: profile.level,
+          mapId: profile.mapId,
+          channel: profile.channel,
+        });
+      }
+      if (memberIds.length === 0) {
+        this.db.deleteParty(row.id);
+        continue;
+      }
+      const leaderId = memberIds.includes(row.leaderId) ? row.leaderId : memberIds[0]!;
+      const party: Party = {
+        id: row.id,
+        leaderId,
+        memberIds,
+        pending: new Map(),
+        cached,
+      };
+      this.parties.set(party.id, party);
+      for (const memberId of memberIds) this.partyByPlayer.set(memberId, party.id);
+    }
+  }
+
+  private persistParty(party: Party): void {
+    this.db.saveParty({ id: party.id, leaderId: party.leaderId, memberIds: party.memberIds });
+  }
+
   private partyOf(playerId: string): Party | null {
     const partyId = this.partyByPlayer.get(playerId);
     return partyId ? this.parties.get(partyId) ?? null : null;
@@ -1495,15 +1545,16 @@ export class GameServer {
     for (const memberId of party.memberIds) {
       const session = this.activeByPlayerId.get(memberId);
       const profile = session?.profile;
+      const offline = party.cached.get(memberId);
       members.push({
         id: memberId,
-        name: profile?.name ?? '¿?',
-        role: profile?.role ?? 'warrior',
-        level: profile?.level ?? 0,
+        name: profile?.name ?? offline?.name ?? '¿?',
+        role: profile?.role ?? offline?.role ?? 'warrior',
+        level: profile?.level ?? offline?.level ?? 0,
         hp: profile?.hp ?? 0,
         maxHp: profile?.maxHp ?? 1,
-        mapId: profile?.mapId ?? 'villa-raiz',
-        channel: profile?.channel ?? 1,
+        mapId: profile?.mapId ?? offline?.mapId ?? 'villa-raiz',
+        channel: profile?.channel ?? offline?.channel ?? 1,
         downed: profile?.downed ?? false,
         online: Boolean(session?.alive && profile),
         effects: (session?.effects ?? [])
@@ -1531,9 +1582,10 @@ export class GameServer {
   }
 
   private createParty(leaderId: string): Party {
-    const party: Party = { id: randomUUID(), leaderId, memberIds: [leaderId], pending: new Map() };
+    const party: Party = { id: randomUUID(), leaderId, memberIds: [leaderId], pending: new Map(), cached: new Map() };
     this.parties.set(party.id, party);
     this.partyByPlayer.set(leaderId, party.id);
+    this.persistParty(party);
     this.pushParty(party);
     return party;
   }
@@ -1544,8 +1596,10 @@ export class GameServer {
     this.partyByPlayer.delete(playerId);
     if (party.memberIds.length === 0) {
       this.parties.delete(party.id);
+      this.db.deleteParty(party.id);
     } else {
       if (party.leaderId === playerId) party.leaderId = party.memberIds[0];
+      this.persistParty(party);
       this.pushParty(party);
     }
     const session = this.activeByPlayerId.get(playerId);
@@ -2684,6 +2738,14 @@ export class GameServer {
     }
     inviterParty.memberIds.push(profile.id);
     this.partyByPlayer.set(profile.id, inviterParty.id);
+    inviterParty.cached.set(profile.id, {
+      name: profile.name,
+      role: profile.role,
+      level: profile.level,
+      mapId: profile.mapId,
+      channel: profile.channel,
+    });
+    this.persistParty(inviterParty);
     this.pushParty(inviterParty);
     this.send(inviterSession, { type: 'notice', message: `${profile.name} se unió a tu party (${inviterParty.memberIds.length}/${MAX_PARTY_SIZE}).`, tone: 'good' });
     this.send(session, { type: 'notice', message: `Te uniste a la party de ${inviterSession.profile.name}.`, tone: 'good' });
@@ -3264,6 +3326,11 @@ export class GameServer {
     });
     if (legacyPinNotice) this.sendNotice(session, legacyPinNotice, 'good');
     this.sendFriends(session);
+    const reconnectParty = this.partyOf(profile.id);
+    if (reconnectParty) {
+      if (reconnectParty.cached.has(profile.id)) reconnectParty.cached.delete(profile.id);
+      this.pushParty(reconnectParty);
+    }
     this.notifyFriends(profile.id);
     this.log(`Entró ${profile.name} (${room.mapId}:${room.channel})${newCharacter ? ` · compañero ${starter?.name}` : ''}`);
   }
