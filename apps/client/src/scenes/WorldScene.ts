@@ -217,6 +217,7 @@ export class WorldScene extends Phaser.Scene {
   private readonly portalViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly eventViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly sealViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly chatBubbles = new Map<string, Phaser.GameObjects.Container>();
   private readonly rockViews = new Map<string, Phaser.GameObjects.Graphics>();
   private readonly plateViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly pathViews = new Map<string, Phaser.GameObjects.Graphics>();
@@ -297,6 +298,7 @@ export class WorldScene extends Phaser.Scene {
     this.bus.on(EVENTS.playerLeft, this.handlePlayerLeft, this);
     this.bus.on(EVENTS.playerMoved, this.handlePlayerMoved, this);
     this.bus.on(EVENTS.playerFaced, this.handlePlayerFaced, this);
+    this.bus.on(EVENTS.chatMessage, this.handleChatMessage, this);
     this.bus.on(EVENTS.wildSpawned, this.handleWildSpawned, this);
     this.bus.on(EVENTS.wildUpdated, this.handleWildUpdated, this);
     this.bus.on(EVENTS.wildAttacked, this.handleWildAttacked, this);
@@ -324,6 +326,7 @@ export class WorldScene extends Phaser.Scene {
       this.bus.off(EVENTS.playerLeft, this.handlePlayerLeft, this);
       this.bus.off(EVENTS.playerMoved, this.handlePlayerMoved, this);
       this.bus.off(EVENTS.playerFaced, this.handlePlayerFaced, this);
+      this.bus.off(EVENTS.chatMessage, this.handleChatMessage, this);
       this.bus.off(EVENTS.wildSpawned, this.handleWildSpawned, this);
       this.bus.off(EVENTS.wildUpdated, this.handleWildUpdated, this);
       this.bus.off(EVENTS.wildAttacked, this.handleWildAttacked, this);
@@ -573,6 +576,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private clearWorld(): void {
+    this.chatBubbles.clear();
     if (this.local?.tween) this.local.tween.remove();
     for (const remote of this.remotes.values()) remote.tween?.remove();
     for (const wild of this.wildViews.values()) wild.tween?.remove();
@@ -1401,6 +1405,52 @@ export class WorldScene extends Phaser.Scene {
     const localProfile = this.bridge.getLocalPlayer();
     if (localProfile && player.id === localProfile.id) return;
     this.addRemote(player);
+  }
+
+  /** Globo de texto sobre el personaje que habla; dura unos segundos y no se guarda. */
+  private handleChatMessage(message: {
+    playerId: string;
+    playerName: string;
+    role: RoleId;
+    text: string;
+  }): void {
+    const localProfile = this.bridge.getLocalPlayer();
+    const container =
+      localProfile && message.playerId === localProfile.id
+        ? this.local?.container
+        : this.remotes.get(message.playerId)?.container;
+    if (!container) return;
+    const previous = this.chatBubbles.get(message.playerId);
+    if (previous) previous.destroy(true);
+    const bubbleText = this.add
+      .text(0, 0, message.text, {
+        fontFamily: '"VT323", monospace',
+        fontSize: '24px',
+        color: '#fff6d8',
+        stroke: '#241820',
+        strokeThickness: 3,
+        align: 'center',
+        wordWrap: { width: 340, useAdvancedWrap: true },
+      })
+      .setOrigin(0.5, 1)
+      .setScale(0.3);
+    const width = Math.min(120, bubbleText.displayWidth) + 10;
+    const height = bubbleText.displayHeight + 8;
+    const background = this.add.graphics();
+    background.fillStyle(0x1b1421, 0.94);
+    background.fillRoundedRect(-width / 2, -height - 2, width, height, 6);
+    background.lineStyle(2, 0xd8c188, 0.9);
+    background.strokeRoundedRect(-width / 2, -height - 2, width, height, 6);
+    background.fillTriangle(-5, -2, 5, -2, 0, 6);
+    bubbleText.setPosition(0, -4);
+    const bubble = this.add.container(0, -36, [background, bubbleText]);
+    container.add(bubble);
+    this.chatBubbles.set(message.playerId, bubble);
+    this.time.delayedCall(4200, () => {
+      if (this.chatBubbles.get(message.playerId) !== bubble) return;
+      this.chatBubbles.delete(message.playerId);
+      if (bubble.active) bubble.destroy(true);
+    });
   }
 
   private handlePlayerLeft(playerId: string): void {

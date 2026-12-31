@@ -49,6 +49,7 @@ export const EVENTS = {
   playerLeft: 'world:player-left',
   playerMoved: 'world:player-moved',
   playerFaced: 'world:player-faced',
+  chatMessage: 'world:chat-message',
   playerAttacked: 'world:player-attacked',
   playerHurt: 'world:player-hurt',
   skillTriggered: 'world:skill-triggered',

@@ -475,6 +475,7 @@ class App implements GameBridge {
 
       case 'chat:message':
         this.ui.pushChatMessage(message);
+        this.events.emit(EVENTS.chatMessage, message);
         break;
 
       case 'player:faced': {
