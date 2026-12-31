@@ -2656,6 +2656,10 @@ kbd {
   opacity: 0.75;
 }
 
+.worldmap-node[data-world-node] {
+  cursor: pointer;
+}
+
 .worldmap-node-code {
   font-family: 'Press Start 2P', monospace;
   font-size: 9px;

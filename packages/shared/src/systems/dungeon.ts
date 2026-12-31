@@ -1,4 +1,21 @@
 import type { DungeonDef } from '../content/dungeons/types';
+import type { PortalDangerTier } from '../types';
+
+export interface PortalDangerInfo {
+  tier: PortalDangerTier;
+  color: string;
+  label: string;
+}
+
+/** Color del portal según el nivel de peligro de la mazmorra (verde → azul → amarillo → naranja → rojo). */
+export function portalDangerForDungeon(def: DungeonDef): PortalDangerInfo {
+  const level = Math.max(1, def.enemyLevel);
+  if (level <= 10) return { tier: 'verde', color: '#5fe08a', label: 'peligro bajo' };
+  if (level <= 40) return { tier: 'azul', color: '#5bd7ff', label: 'peligro intermedio' };
+  if (level <= 90) return { tier: 'amarillo', color: '#ffe066', label: 'peligro alto' };
+  if (level <= 160) return { tier: 'naranja', color: '#ff9f43', label: 'peligro muy alto' };
+  return { tier: 'rojo', color: '#ff4d4d', label: 'peligro extremo' };
+}
 
 /** Penalización de muerte en mazmorra/defensa: 10 % de la XP del nivel actual. */
 export const DEATH_XP_PENALTY_FRACTION = 0.1;
@@ -30,8 +47,8 @@ export interface DungeonScaling {
   label: DungeonDifficultyLabel;
 }
 
-const SIZE_HP: Record<number, number> = { 2: 1.35, 3: 1.12, 4: 1, 5: 0.9 };
-const SIZE_DMG: Record<number, number> = { 2: 1.25, 3: 1.12, 4: 1, 5: 0.92 };
+const SIZE_HP: Record<number, number> = { 1: 1.55, 2: 1.35, 3: 1.12, 4: 1, 5: 0.9 };
+const SIZE_DMG: Record<number, number> = { 1: 1.45, 2: 1.25, 3: 1.12, 4: 1, 5: 0.92 };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));

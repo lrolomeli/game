@@ -18,9 +18,11 @@ import {
   attackSkillDamageMultiplier,
   potionDropChance,
   potionHealAmount,
+  ROLES,
   SPECIES,
   SPECIES_LIST,
   STARTER_LEVEL,
+  roleWeapon,
   WEAPON_UPGRADES,
   WEAPONS,
   weaponUpgradeMultiplier,
@@ -41,8 +43,10 @@ import {
   exitAt,
   fieldCaptureChance,
   getMap,
+  getMapDungeonId,
   getQuest,
   getSkill,
+  portalDangerForDungeon,
   getWildSpawnPoints,
   huntRewards,
   isAdjacent,
@@ -68,6 +72,7 @@ import {
   scaledEnemyCount,
   type DungeonBossDef,
   type DungeonDef,
+  type DungeonEventKind,
   type DungeonOutcome,
   type DungeonPuzzleMode,
   type DungeonResultSummary,
@@ -75,6 +80,7 @@ import {
   type PartyMemberInfo,
   type PartySnapshot,
   type SummonSnapshot,
+  type WorldPortalSnapshot,
   nextChaseStep,
   parseClientMessage,
   passiveTotals,
@@ -255,11 +261,48 @@ interface DungeonRun {
   puzzleMode: DungeonPuzzleMode;
   puzzleSolved: boolean;
   discoveries: number;
+  story: string;
+  events: Array<{
+    id: string;
+    kind: DungeonEventKind;
+    title: string;
+    description: string;
+    done: boolean;
+    x?: number;
+    y?: number;
+  }>;
+  rocks: Array<{
+    id: string;
+    x: number;
+    y: number;
+    plateX: number;
+    plateY: number;
+    dirX: number;
+    dirY: number;
+    onPlate: boolean;
+  }>;
+  rocksSolved: boolean;
+  pathPuzzle: Array<{ id: string; x: number; y: number; rotation: number }> | null;
+  pathSolved: boolean;
+  portalBlockedNotified: boolean;
   /** Portal al siguiente nivel y runas que debe pisar todo el grupo a la vez. */
   portal: TilePos;
   portalRunes: TilePos[];
   portalOpen: boolean;
   portalWaitingCount: number;
+}
+
+interface RoomPortal {
+  id: string;
+  dungeonId: string;
+  dungeonName: string;
+  x: number;
+  y: number;
+  tier: WorldPortalSnapshot['tier'];
+  color: string;
+  dangerLabel: string;
+  minParty: number;
+  expiresAt: number;
 }
 
 interface Room {
@@ -274,6 +317,8 @@ interface Room {
   spawnPoints: TilePos[];
   spawnIntervalMs: number;
   wildTtlMs: number;
+  portal: RoomPortal | null;
+  nextPortalAt: number;
 }
 
 const MOVE_BUCKET_CAPACITY = 3;
@@ -357,6 +402,7 @@ function toPublicPlayer(profile: PlayerProfile): PublicPlayer {
     dir: profile.dir,
     gender: profile.gender,
     appearance: profile.appearance,
+    role: profile.weapon === 'basic' ? null : profile.role,
   };
 }
 
@@ -695,6 +741,9 @@ export class GameServer {
         case 'admin:setLevel':
           this.handleAdminSetLevel(session, message.level);
           break;
+        case 'admin:setRole':
+          this.handleAdminSetRole(session, message.role);
+          break;
         case 'admin:god':
           this.handleAdminGod(session, message.enabled);
           break;
@@ -791,6 +840,32 @@ export class GameServer {
     if (party) this.pushParty(party);
   }
 
+  private handleAdminSetRole(session: Session, role: RoleId): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    if (!isRoleId(role)) {
+      this.sendError(session, 'BAD_ROLE', 'Esa clase no existe.');
+      return;
+    }
+    profile.role = role;
+    profile.weapon = roleWeapon(role);
+    profile.skills = {};
+    profile.skillPoints = Math.max(0, profile.level);
+    profile.maxHp = maxHpWithSkills(profile);
+    profile.hp = profile.maxHp;
+    session.cooldowns.clear();
+    session.skillReadyAt.clear();
+    this.clearEffects(session);
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(
+      session,
+      `Clase de administrador cambiada a ${ROLES[role].name}. Se reiniciaron tus habilidades para que pruebes su rama.`,
+      'good',
+    );
+  }
+
   private handleAdminGod(session: Session, enabled: boolean): void {
     const profile = this.requireAdmin(session);
     if (!profile) return;
@@ -818,6 +893,24 @@ export class GameServer {
     if (run) this.sendDungeonState(room, run);
   }
 
+  /** Sale de la incursión actual sin penalizaciones antes de un viaje de admin. */
+  private abandonAdminDungeon(session: Session): void {
+    const profile = session.profile;
+    if (!profile) return;
+    const runKey = this.runByPlayer.get(profile.id);
+    if (!runKey) return;
+    const room = this.rooms.get(runKey);
+    this.runByPlayer.delete(profile.id);
+    if (!room) return;
+    this.removeSummonsOfOwner(room, profile.id, 'run-ended');
+    if (room.sessions.size <= 1) {
+      room.wilds.clear();
+      room.summons.clear();
+      this.dungeonRuns.delete(runKey);
+      this.rooms.delete(runKey);
+    }
+  }
+
   private handleAdminTeleport(session: Session, rawMapId: string): void {
     const profile = this.requireAdmin(session);
     if (!profile) return;
@@ -828,9 +921,16 @@ export class GameServer {
     const mapId = rawMapId as MapId;
     const map = MAPS[mapId];
     if (map.instanceOnly) {
-      this.sendError(session, 'INSTANCE_MAP', 'No puedes teletransportarte directamente a una arena instanciada.');
+      const dungeon = Object.values(DUNGEONS).find((entry) => entry.arenaMapId === mapId);
+      if (!dungeon) {
+        this.sendError(session, 'INSTANCE_MAP', 'Esa arena no pertenece a ninguna mazmorra.');
+        return;
+      }
+      this.abandonAdminDungeon(session);
+      this.handleDungeonEnter(session, dungeon.id, true, true);
       return;
     }
+    this.abandonAdminDungeon(session);
     this.runByPlayer.delete(profile.id);
     const channel = Math.min(Math.max(1, profile.channel), map.channels);
     this.relocatePlayer(session, mapId, channel, map.spawn.x, map.spawn.y, map.spawn.dir);
@@ -924,6 +1024,8 @@ export class GameServer {
     for (const node of map.nodes) {
       nodes.set(node.id, { id: node.id, x: node.x, y: node.y, ready: true, respawnAt: null });
     }
+    const now = Date.now();
+    const canSpawnPortal = map.kind !== 'dungeon' && Boolean(getMapDungeonId(mapId));
     const room: Room = {
       key,
       mapId,
@@ -932,13 +1034,29 @@ export class GameServer {
       wilds: new Map(),
       summons: new Map(),
       nodes,
-      nextSpawnAt: Date.now(),
+      nextSpawnAt: now,
       spawnPoints: getWildSpawnPoints(map),
       spawnIntervalMs: this.overrideSpawnInterval ?? map.spawnIntervalMs,
       wildTtlMs: this.overrideWildTtl ?? map.wildTtlMs,
+      portal: null,
+      nextPortalAt: canSpawnPortal ? now + 10_000 + Math.floor(this.options.rng() * 15_000) : Infinity,
     };
     this.rooms.set(key, room);
     return room;
+  }
+
+  private toWorldPortal(portal: RoomPortal): WorldPortalSnapshot {
+    return {
+      id: portal.id,
+      dungeonId: portal.dungeonId,
+      dungeonName: portal.dungeonName,
+      x: portal.x,
+      y: portal.y,
+      tier: portal.tier,
+      color: portal.color,
+      dangerLabel: portal.dangerLabel,
+      minParty: portal.minParty,
+    };
   }
 
   private roomSnapshot(room: Room, excludePlayerId: string): RoomSnapshot {
@@ -953,15 +1071,104 @@ export class GameServer {
       players,
       wilds: [...room.wilds.values()].map(toWildSpawn),
       nodes: [...room.nodes.values()].map((n) => ({ ...n })),
+      portal: room.portal ? this.toWorldPortal(room.portal) : null,
     };
+  }
+
+  /** Elige una casilla libre para que aparezca un portal en el mundo. */
+  private pickWorldPortalTile(room: Room, map: GameMapDef): TilePos | null {
+    const candidates: TilePos[] = [];
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        if (!isWalkable(map, x, y) || exitAt(map, x, y)) continue;
+        if (Math.abs(x - map.spawn.x) + Math.abs(y - map.spawn.y) < 4) continue;
+        if (!this.wildAt(room, x, y)) {
+          let occupied = false;
+          for (const summon of room.summons.values()) {
+            if (Math.abs(summon.x - x) + Math.abs(summon.y - y) <= 1) {
+              occupied = true;
+              break;
+            }
+          }
+          for (const session of room.sessions.values()) {
+            const p = session.profile;
+            if (!p) continue;
+            if (Math.abs(p.x - x) + Math.abs(p.y - y) <= 2) {
+              occupied = true;
+              break;
+            }
+          }
+          if (!occupied) candidates.push({ x, y });
+        }
+      }
+    }
+    if (candidates.length === 0) return null;
+    return candidates[Math.floor(this.options.rng() * candidates.length) % candidates.length]!;
+  }
+
+  private tickRoomPortal(room: Room, now: number): void {
+    if (room.key.startsWith('dungeon:')) return;
+    const map = getMap(room.mapId);
+    const dungeonId = getMapDungeonId(room.mapId);
+    if (!dungeonId || map.kind === 'dungeon' || room.sessions.size === 0) return;
+    if (room.portal) {
+      if (now < room.portal.expiresAt) return;
+      room.portal = null;
+      room.nextPortalAt = now + 45_000 + Math.floor(this.options.rng() * 45_000);
+      this.broadcast(room, { type: 'portal:updated', portal: null });
+      this.broadcast(room, {
+        type: 'notice',
+        message: 'El portal se ha desvanecido... otro podría abrirse pronto.',
+        tone: 'info',
+      });
+      return;
+    }
+    if (now < room.nextPortalAt) return;
+    const def = getDungeon(dungeonId);
+    if (!def) return;
+    const point = this.pickWorldPortalTile(room, map);
+    if (!point) {
+      room.nextPortalAt = now + 15_000;
+      return;
+    }
+    const danger = portalDangerForDungeon(def);
+    const partyNote = def.minParty <= 1 ? 'se puede entrar solo' : `requiere party de ${def.minParty} jugadores`;
+    const portal: RoomPortal = {
+      id: randomUUID(),
+      dungeonId: def.id,
+      dungeonName: def.name,
+      x: point.x,
+      y: point.y,
+      tier: danger.tier,
+      color: danger.color,
+      dangerLabel: danger.label,
+      minParty: def.minParty,
+      expiresAt: now + 75_000 + Math.floor(this.options.rng() * 30_000),
+    };
+    room.portal = portal;
+    this.broadcast(room, { type: 'portal:updated', portal: this.toWorldPortal(portal) });
+    this.broadcast(room, {
+      type: 'notice',
+      message: `¡Un portal ${danger.tier} (${danger.label}, ${partyNote}) ha aparecido en ${map.name}! Pisa su centro para entrar.`,
+      tone: 'warn',
+    });
   }
 
   private addToRoom(session: Session, mapId: MapId, channel: number, announce: boolean): Room {
     const profile = session.profile!;
     const room = this.getOrCreateRoom(mapId, channel);
+    const wasEmpty = room.sessions.size === 0;
     room.sessions.set(profile.id, session);
     session.roomKey = room.key;
     profile.channel = channel;
+    if (
+      wasEmpty &&
+      !room.portal &&
+      getMap(mapId).kind !== 'dungeon' &&
+      getMapDungeonId(mapId)
+    ) {
+      room.nextPortalAt = Date.now() + 10_000 + Math.floor(this.options.rng() * 15_000);
+    }
     if (announce) {
       this.broadcast(room, { type: 'player:joined', player: toPublicPlayer(profile) }, profile.id);
     }
@@ -1175,6 +1382,8 @@ export class GameServer {
       floor: run.floorIndex,
       totalFloors: run.totalFloors,
       floorName: this.dungeonFloorName(run),
+      story: run.story,
+      events: run.events.map((event) => ({ ...event })),
       wave: run.waveIndex,
       totalWaves: run.def.waves.length,
       nextWaveInMs: run.nextWaveAt === Infinity ? null : Math.max(0, run.nextWaveAt - now),
@@ -1183,6 +1392,25 @@ export class GameServer {
       altar: { x: run.def.altar.x, y: run.def.altar.y, hp: run.altarHp, maxHp: run.altarMaxHp },
       bossSpawnId: run.bossSpawnId,
       bossName: run.bossSpawnId ? this.currentFloorBosses(run).map((boss) => boss.name).join(' y ') : null,
+      rocks: run.rocks.map((rock) => ({ id: rock.id, x: rock.x, y: rock.y, onPlate: rock.onPlate })),
+      plates: run.rocks.map((rock) => ({
+        id: `placa-${rock.id}`,
+        x: rock.plateX,
+        y: rock.plateY,
+        occupied: rock.onPlate,
+      })),
+      rocksSolved: run.rocksSolved,
+      pathPuzzle: run.pathPuzzle
+        ? {
+            solved: run.pathSolved,
+            tiles: run.pathPuzzle.map((tile) => ({
+              id: tile.id,
+              x: tile.x,
+              y: tile.y,
+              sides: this.pathTileSides(tile.rotation),
+            })),
+          }
+        : null,
       puzzle: {
         mode: run.puzzleMode,
         title: meta.title,
@@ -1196,7 +1424,7 @@ export class GameServer {
         y: run.portal.y,
         open: run.portalOpen,
         waiting: run.portalWaitingCount,
-        required: aliveProfiles.length,
+        required: this.portalRequiredPlayers(run, room),
         runes: run.portalRunes.map((rune, index) => ({
           id: `portal-${index + 1}`,
           x: rune.x,
@@ -1350,16 +1578,368 @@ export class GameServer {
     return { center: fallbackRunes[0] ?? start, runes: fallbackRunes };
   }
 
+  private pickDungeonEventTile(map: GameMapDef, blocked: Set<string>): TilePos {
+    const start = map.spawn;
+    const seen = new Set<string>([`${start.x},${start.y}`]);
+    const queue: TilePos[] = [{ x: start.x, y: start.y }];
+    const candidates: TilePos[] = [];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const key = `${cur.x},${cur.y}`;
+      if (!blocked.has(key) && Math.abs(cur.x - start.x) + Math.abs(cur.y - start.y) >= 2) candidates.push(cur);
+      for (const [dx, dy] of [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ] as const) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const nkey = `${nx},${ny}`;
+        if (!isWalkable(map, nx, ny) || seen.has(nkey)) continue;
+        seen.add(nkey);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    if (candidates.length === 0) return { x: start.x, y: start.y };
+    return candidates[Math.floor(this.options.rng() * candidates.length) % candidates.length]!;
+  }
+
+  /** Paneles necesarios para abrir la puerta: los mínimos de la mazmorra (el admin solo necesita 1). */
+  private portalRequiredPlayers(run: DungeonRun, room: Room): number {
+    const alive = [...room.sessions.values()].filter((session) => session.profile && !session.profile.downed);
+    const hasAdmin = alive.some((session) => session.profile?.admin);
+    if (hasAdmin) return Math.min(run.def.minParty, Math.max(1, alive.length));
+    return run.def.minParty;
+  }
+
   private setupDungeonFloor(run: DungeonRun, map: GameMapDef, floor: number): void {
+    const features = run.def.features;
     run.floorIndex = floor;
-    run.puzzleMode = this.dungeonFloorMode(floor);
+    run.puzzleMode = features.puzzleModes[floor - 1] ?? this.dungeonFloorMode(floor);
     run.puzzle = this.createDungeonPuzzle(map, 3 + floor, run.puzzleMode);
     run.puzzleSolved = false;
-    const portal = this.createDungeonPortal(map, run.puzzle, run.def.maxParty, run.def.altar);
+    const portal = this.createDungeonPortal(map, run.puzzle, run.def.minParty, run.def.altar);
     run.portal = portal.center;
     run.portalRunes = portal.runes;
     run.portalOpen = false;
     run.portalWaitingCount = 0;
+    const blocked = new Set<string>([
+      `${run.portal.x},${run.portal.y}`,
+      `${map.spawn.x},${map.spawn.y}`,
+      `${run.def.altar.x},${run.def.altar.y}`,
+    ]);
+    for (const rune of run.puzzle) blocked.add(`${rune.x},${rune.y}`);
+    for (const rune of run.portalRunes) blocked.add(`${rune.x},${rune.y}`);
+
+    const eventKind = features.eventKinds[floor - 1] ?? 'ninguno';
+    let eventTile: TilePos | null = null;
+    if (eventKind !== 'ninguno') {
+      eventTile = this.pickDungeonEventTile(map, blocked);
+      blocked.add(`${eventTile.x},${eventTile.y}`);
+    }
+
+    const pathEnabled = features.pathFloors.includes(floor);
+    run.pathPuzzle = pathEnabled ? this.createDungeonPathPuzzle(map, blocked) : null;
+    if (run.pathPuzzle) {
+      for (const tile of run.pathPuzzle) blocked.add(`${tile.x},${tile.y}`);
+      run.pathSolved = false;
+    } else {
+      run.pathSolved = true;
+    }
+
+    const rockEnabled = features.rockFloors.includes(floor);
+    run.rocks = rockEnabled ? this.createDungeonRockPuzzle(map, blocked, 2) : [];
+    run.rocksSolved = run.rocks.length === 0;
+    run.portalBlockedNotified = false;
+
+    run.events = [];
+    if (eventKind !== 'ninguno' && eventTile) {
+      const interactive =
+        eventKind === 'bendicion'
+          ? {
+              kind: 'bendicion' as const,
+              title: 'Fuente de luz',
+              description: 'Pisa su resplandor para que todo el grupo recupere un 25 % de su vida máxima.',
+            }
+          : eventKind === 'tesoro'
+            ? {
+                kind: 'tesoro' as const,
+                title: 'Cofre antiguo',
+                description: 'Pisa el cofre para repartir monedas, esencias y una poción entre todo el grupo.',
+              }
+            : {
+                kind: 'eco' as const,
+                title: 'Eco del pasado',
+                description: 'Escucha el eco para que todo el grupo gane +15 % de daño durante 20 s.',
+              };
+      run.events.push({
+        id: `evento-${floor}-${interactive.kind}`,
+        ...interactive,
+        x: eventTile.x,
+        y: eventTile.y,
+        done: false,
+      });
+    }
+    if (features.ambushFloors.includes(floor)) {
+      run.events.push({
+        id: `evento-${floor}-emboscada`,
+        kind: 'emboscada',
+        title: 'Emboscada oculta',
+        description: 'Al superar la primera oleada de este nivel, criaturas ocultas atacarán por sorpresa.',
+        done: false,
+      });
+    }
+
+    const threatName =
+      run.def.bosses && run.def.bosses.length > 1
+        ? 'los dos señores del trono'
+        : floor >= run.totalFloors
+          ? 'el señor del trono'
+          : 'el guardián que custodia el descenso';
+    const modeFlavor =
+      run.puzzleMode === 'laberinto'
+        ? 'Las runas se esconden en los rincones más lejanos del laberinto.'
+        : run.puzzleMode === 'acertijo'
+          ? 'Las runas numeradas deben activarse en el orden correcto o el sello se reinicia.'
+          : 'Las runas del sello están repartidas por la sala.';
+    const extras: string[] = [];
+    if (run.pathPuzzle) extras.push('Pisa las piezas del sendero para girarlas y conectar el camino al portal.');
+    if (run.rocks.length > 0) extras.push('Empuja las rocas sobre las placas de presión para desbloquear el portal.');
+    if (features.ambushFloors.includes(floor)) extras.push('Una emboscada acecha tras la primera oleada.');
+    run.story = `Nivel ${floor} de ${run.def.name}: ${modeFlavor} Vence a ${threatName}.${extras.length > 0 ? ` ${extras.join(' ')}` : ''}`;
+  }
+
+  private pathTileSides(rotation: number): number[] {
+    return [rotation % 4, (rotation + 1) % 4];
+  }
+
+  /** Comprueba si las piezas del sendero conectan la entrada superior con la salida inferior. */
+  private isDungeonPathSolved(tiles: Array<{ id: string; x: number; y: number; rotation: number }>): boolean {
+    if (tiles.length !== 4) return false;
+    const byPos = new Map<string, number>();
+    tiles.forEach((tile, index) => byPos.set(`${tile.x},${tile.y}`, index));
+    const originX = Math.min(...tiles.map((tile) => tile.x));
+    const originY = Math.min(...tiles.map((tile) => tile.y));
+    const start = byPos.get(`${originX},${originY}`);
+    const exit = byPos.get(`${originX},${originY + 1}`);
+    if (start === undefined || exit === undefined) return false;
+    const dirs = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const;
+    const sideOf = (tile: (typeof tiles)[number], side: number): boolean => this.pathTileSides(tile.rotation).includes(side);
+    if (!sideOf(tiles[start]!, 0)) return false;
+    const seen = new Set<number>([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const currentIndex = queue.shift()!;
+      const current = tiles[currentIndex]!;
+      if (currentIndex === exit && sideOf(current, 2)) return true;
+      for (const side of this.pathTileSides(current.rotation)) {
+        const [dx, dy] = dirs[side]!;
+        const nextIndex = byPos.get(`${current.x + dx},${current.y + dy}`);
+        if (nextIndex === undefined || seen.has(nextIndex)) continue;
+        const next = tiles[nextIndex]!;
+        if (!sideOf(next, (side + 2) % 4)) continue;
+        seen.add(nextIndex);
+        queue.push(nextIndex);
+      }
+    }
+    return false;
+  }
+
+  private createDungeonPathPuzzle(
+    map: GameMapDef,
+    blocked: Set<string>,
+  ): Array<{ id: string; x: number; y: number; rotation: number }> | null {
+    const free = (x: number, y: number): boolean =>
+      isWalkable(map, x, y) && !exitAt(map, x, y) && !blocked.has(`${x},${y}`);
+    const origins: TilePos[] = [];
+    for (let y = 1; y < map.height - 3; y++) {
+      for (let x = 1; x < map.width - 3; x++) {
+        if (free(x, y) && free(x + 1, y) && free(x, y + 1) && free(x + 1, y + 1)) {
+          origins.push({ x, y });
+        }
+      }
+    }
+    if (origins.length === 0) return null;
+    for (let i = origins.length - 1; i > 0; i--) {
+      const j = Math.floor(this.options.rng() * (i + 1));
+      [origins[i], origins[j]] = [origins[j]!, origins[i]!];
+    }
+    const origin = origins[0]!;
+    const tiles = [
+      { id: 'sendero-1', x: origin.x, y: origin.y, rotation: 0 },
+      { id: 'sendero-2', x: origin.x + 1, y: origin.y, rotation: 0 },
+      { id: 'sendero-3', x: origin.x, y: origin.y + 1, rotation: 0 },
+      { id: 'sendero-4', x: origin.x + 1, y: origin.y + 1, rotation: 0 },
+    ];
+    for (let attempt = 0; attempt < 20; attempt++) {
+      for (const tile of tiles) tile.rotation = Math.floor(this.options.rng() * 4) % 4;
+      if (!this.isDungeonPathSolved(tiles)) return tiles;
+    }
+    tiles[0]!.rotation = (tiles[0]!.rotation + 1) % 4;
+    return tiles;
+  }
+
+  private rotateDungeonPath(session: Session, room: Room): void {
+    if (!room.key.startsWith('dungeon:')) return;
+    const run = this.dungeonRuns.get(room.key);
+    const profile = session.profile;
+    if (!run || run.phase !== 'active' || !profile || !run.pathPuzzle || run.pathSolved) return;
+    const tile = run.pathPuzzle.find((item) => item.x === profile.x && item.y === profile.y);
+    if (!tile) return;
+    tile.rotation = (tile.rotation + 1) % 4;
+    if (this.isDungeonPathSolved(run.pathPuzzle)) {
+      run.pathSolved = true;
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} conectó el sendero de piezas. ¡El camino al portal está abierto!`,
+        tone: 'good',
+      });
+    }
+    this.sendDungeonState(room, run);
+  }
+
+  /** Genera pares roca/placa en pasillos rectos libres; cada roca solo avanza hacia su placa. */
+  private createDungeonRockPuzzle(
+    map: GameMapDef,
+    blocked: Set<string>,
+    count: number,
+  ): Array<{
+    id: string;
+    x: number;
+    y: number;
+    plateX: number;
+    plateY: number;
+    dirX: number;
+    dirY: number;
+    onPlate: boolean;
+  }> {
+    const free = (x: number, y: number): boolean =>
+      isWalkable(map, x, y) && !exitAt(map, x, y) && !blocked.has(`${x},${y}`);
+    const candidates: TilePos[][] = [];
+    const scanLine = (cells: TilePos[]): void => {
+      const runs: TilePos[][] = [];
+      let current: TilePos[] = [];
+      for (const cell of cells) {
+        if (free(cell.x, cell.y)) current.push(cell);
+        else {
+          if (current.length >= 3) runs.push(current);
+          current = [];
+        }
+      }
+      if (current.length >= 3) runs.push(current);
+      for (const run of runs) {
+        const window = run.length >= 4 ? 4 : 3;
+        for (let i = 0; i <= run.length - window; i += Math.max(1, window - 2)) {
+          candidates.push(run.slice(i, i + window));
+        }
+      }
+    };
+    for (let y = 1; y < map.height - 1; y++) {
+      const row: TilePos[] = [];
+      for (let x = 1; x < map.width - 1; x++) row.push({ x, y });
+      scanLine(row);
+    }
+    for (let x = 1; x < map.width - 1; x++) {
+      const col: TilePos[] = [];
+      for (let y = 1; y < map.height - 1; y++) col.push({ x, y });
+      scanLine(col);
+    }
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(this.options.rng() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j]!, candidates[i]!];
+    }
+    const used = new Set(blocked);
+    const rocks: Array<{
+      id: string;
+      x: number;
+      y: number;
+      plateX: number;
+      plateY: number;
+      dirX: number;
+      dirY: number;
+      onPlate: boolean;
+    }> = [];
+    for (const cells of candidates) {
+      if (rocks.length >= count) break;
+      if (cells.some((cell) => used.has(`${cell.x},${cell.y}`))) continue;
+      const rock = cells[1]!;
+      const plate = cells[cells.length - 1]!;
+      const dirX = Math.sign(plate.x - rock.x);
+      const dirY = Math.sign(plate.y - rock.y);
+      rocks.push({
+        id: `roca-${rocks.length + 1}`,
+        x: rock.x,
+        y: rock.y,
+        plateX: plate.x,
+        plateY: plate.y,
+        dirX,
+        dirY,
+        onPlate: false,
+      });
+      for (const cell of cells) used.add(`${cell.x},${cell.y}`);
+    }
+    return rocks;
+  }
+
+  private dungeonRockAt(room: Room, x: number, y: number) {
+    if (!room.key.startsWith('dungeon:')) return undefined;
+    const run = this.dungeonRuns.get(room.key);
+    if (!run || run.phase !== 'active') return undefined;
+    return run.rocks.find((rock) => rock.x === x && rock.y === y);
+  }
+
+  private pushDungeonRock(
+    session: Session,
+    room: Room,
+    rock: { id: string; x: number; y: number; plateX: number; plateY: number; dirX: number; dirY: number; onPlate: boolean },
+    dx: number,
+    dy: number,
+  ): boolean {
+    const run = this.dungeonRuns.get(room.key);
+    const profile = session.profile;
+    if (!run || !profile) return false;
+    if (rock.onPlate) return false;
+    const towardX = Math.sign(rock.plateX - rock.x);
+    const towardY = Math.sign(rock.plateY - rock.y);
+    if (dx !== towardX || dy !== towardY) return false;
+    const nx = rock.x + dx;
+    const ny = rock.y + dy;
+    const map = getMap(room.mapId);
+    if (!isWalkable(map, nx, ny) || exitAt(map, nx, ny)) return false;
+    if (run.rocks.some((other) => other.id !== rock.id && other.x === nx && other.y === ny)) return false;
+    if (this.wildAt(room, nx, ny)) return false;
+    for (const other of room.sessions.values()) {
+      const p = other.profile;
+      if (p && p.x === nx && p.y === ny) return false;
+    }
+    rock.x = nx;
+    rock.y = ny;
+    const landed = rock.x === rock.plateX && rock.y === rock.plateY;
+    if (landed) {
+      rock.onPlate = true;
+      const placed = run.rocks.filter((item) => item.onPlate).length;
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} encajó una roca en su placa (${placed}/${run.rocks.length}).`,
+        tone: 'info',
+      });
+      if (placed >= run.rocks.length) {
+        run.rocksSolved = true;
+        this.broadcast(room, {
+          type: 'notice',
+          message: '¡Todas las rocas están en sus placas! El portal ha quedado desbloqueado.',
+          tone: 'good',
+        });
+      }
+    }
+    this.sendDungeonState(room, run);
+    return true;
   }
 
   private addThreat(wild: WildEntity, playerId: string, amount: number): void {
@@ -1883,7 +2463,7 @@ export class GameServer {
     this.send(session, { type: 'player:profile', profile: inspect });
   }
 
-  private handleDungeonEnter(session: Session, dungeonId: string): void {
+  private handleDungeonEnter(session: Session, dungeonId: string, fromPortal = false, forceSolo = false): void {
     const profile = session.profile!;
     const previousRunKey = this.runByPlayer.get(profile.id);
     if (previousRunKey) {
@@ -1916,22 +2496,26 @@ export class GameServer {
       this.sendError(session, 'UNKNOWN_DUNGEON', 'Esa mazmorra no existe.');
       return;
     }
-    const currentMap = getMap(profile.mapId);
-    const dungeonNpcs = currentMap.npcs.filter((npc) => npc.kind === 'dungeon');
-    const nearNpc = dungeonNpcs.find((npc) => isAdjacent(profile, npc));
-    const nearMatchingNpc = nearNpc && (!nearNpc.dungeonId || nearNpc.dungeonId === dungeonId);
-    if (!nearMatchingNpc) {
-      const targetNpc = dungeonNpcs.find((npc) => npc.dungeonId === dungeonId) ?? nearNpc;
-      const npcName = targetNpc?.name ?? 'el guardián de la mazmorra';
-      this.sendError(session, 'TOO_FAR', `Acércate a ${npcName} en ${currentMap.name} para entrar en ${def.name}.`);
-      return;
+    if (!fromPortal) {
+      const currentMap = getMap(profile.mapId);
+      const dungeonNpcs = currentMap.npcs.filter((npc) => npc.kind === 'dungeon');
+      const nearNpc = dungeonNpcs.find((npc) => isAdjacent(profile, npc));
+      const nearMatchingNpc = nearNpc && (!nearNpc.dungeonId || nearNpc.dungeonId === dungeonId);
+      if (!nearMatchingNpc) {
+        const targetNpc = dungeonNpcs.find((npc) => npc.dungeonId === dungeonId) ?? nearNpc;
+        const npcName = targetNpc?.name ?? 'un portal';
+        this.sendError(session, 'TOO_FAR', `Busca un portal en ${currentMap.name} para entrar en ${def.name}.`);
+        void npcName;
+        return;
+      }
     }
-    const party = this.partyOf(profile.id);
+    const party = forceSolo ? null : this.partyOf(profile.id);
     const memberIds = party
       ? party.memberIds.filter((id) => this.activeByPlayerId.has(id) && this.activeByPlayerId.get(id)!.profile)
       : [];
-    const memberSessions = memberIds.map((id) => this.activeByPlayerId.get(id)!);
-    if (profile.admin && memberSessions.length === 0) memberSessions.push(session);
+    let memberSessions = memberIds.map((id) => this.activeByPlayerId.get(id)!);
+    if (forceSolo) memberSessions = [session];
+    else if (memberSessions.length === 0 && (profile.admin || def.minParty <= 1)) memberSessions.push(session);
     const levels = memberSessions.map((s) => s.profile!.level);
     const check = canEnterDungeon(def, levels, memberSessions.length);
     if (!check.ok && !profile.admin) {
@@ -1974,6 +2558,13 @@ export class GameServer {
       puzzleMode: 'runas',
       puzzleSolved: false,
       discoveries: 0,
+      story: '',
+      events: [],
+      rocks: [],
+      rocksSolved: true,
+      pathPuzzle: null,
+      pathSolved: true,
+      portalBlockedNotified: false,
       portal: { x: arenaForRun.spawn.x, y: arenaForRun.spawn.y },
       portalRunes: [],
       portalOpen: false,
@@ -1992,13 +2583,25 @@ export class GameServer {
     const placed: TilePos[] = [];
     for (const memberSession of memberSessions) {
       const memberProfile = memberSession.profile!;
-      run.returns.set(memberProfile.id, {
-        mapId: memberProfile.mapId,
-        channel: memberProfile.channel,
-        x: memberProfile.x,
-        y: memberProfile.y,
-        dir: memberProfile.dir,
-      });
+      const returnMap = getMap(memberProfile.mapId);
+      if (forceSolo && returnMap.kind === 'dungeon') {
+        const town = MAPS['villa-raiz'];
+        run.returns.set(memberProfile.id, {
+          mapId: 'villa-raiz',
+          channel: Math.min(memberProfile.channel, town.channels),
+          x: town.spawn.x,
+          y: town.spawn.y,
+          dir: town.spawn.dir,
+        });
+      } else {
+        run.returns.set(memberProfile.id, {
+          mapId: memberProfile.mapId,
+          channel: memberProfile.channel,
+          x: memberProfile.x,
+          y: memberProfile.y,
+          dir: memberProfile.dir,
+        });
+      }
       this.leaveCurrentRoom(memberSession);
       memberProfile.mapId = def.arenaMapId;
       memberProfile.channel = 1;
@@ -2169,7 +2772,7 @@ export class GameServer {
         name,
         gender: message.gender,
         appearance: message.appearance,
-        role: message.role as RoleId,
+        role: 'warrior',
         downed: false,
         weapon: 'basic',
         weaponLevel: 1,
@@ -2359,6 +2962,7 @@ export class GameServer {
       reject();
       return;
     }
+    const targetRock = this.dungeonRockAt(room, message.x, message.y);
     const exit = exitAt(map, message.x, message.y);
     if (exit && !profile.admin && profile.level < exit.requiredLevel) {
       reject();
@@ -2383,6 +2987,11 @@ export class GameServer {
       return;
     }
     session.moveTokens -= 1;
+    if (targetRock && !this.pushDungeonRock(session, room, targetRock, dx, dy)) {
+      session.moveTokens = Math.min(MOVE_BUCKET_CAPACITY, session.moveTokens + 1);
+      reject();
+      return;
+    }
     session.lastSeq = message.seq;
 
     profile.x = message.x;
@@ -2397,7 +3006,89 @@ export class GameServer {
       this.relocatePlayer(session, exit.toMapId, profile.channel, exit.toX, exit.toY, exit.toDir);
     } else {
       this.collectDungeonRune(session, room, now);
+      this.collectDungeonEvent(session, room, now);
+      this.rotateDungeonPath(session, room);
+      this.tryUseWorldPortal(session, room);
     }
+  }
+
+  /** Si el héroe pisa un portal del mundo, entra en su mazmorra (y se consume el portal). */
+  private tryUseWorldPortal(session: Session, room: Room): void {
+    const portal = room.portal;
+    const profile = session.profile;
+    if (!portal || !profile) return;
+    if (profile.x !== portal.x || profile.y !== portal.y) return;
+    if (room.key.startsWith('dungeon:') || this.runOf(profile.id)) return;
+    const beforeMap = profile.mapId;
+    this.handleDungeonEnter(session, portal.dungeonId, true);
+    if (profile.mapId !== beforeMap || this.runByPlayer.has(profile.id)) {
+      room.portal = null;
+      room.nextPortalAt = Date.now() + 45_000 + Math.floor(this.options.rng() * 45_000);
+      this.broadcast(room, { type: 'portal:updated', portal: null });
+    }
+  }
+
+  /** Activa un evento descubierto al pisar su casilla (fuente, cofre o eco). */
+  private collectDungeonEvent(session: Session, room: Room, now: number): void {
+    if (!room.key.startsWith('dungeon:')) return;
+    const run = this.dungeonRuns.get(room.key);
+    const profile = session.profile;
+    if (!run || run.phase !== 'active' || !profile) return;
+    const event = run.events.find(
+      (item) => !item.done && item.x === profile.x && item.y === profile.y,
+    );
+    if (!event) return;
+    event.done = true;
+    run.discoveries += 1;
+    const members = [...room.sessions.values()].filter((member) => member.profile);
+    if (event.kind === 'bendicion') {
+      for (const member of members) {
+        const p = member.profile!;
+        if (p.downed) continue;
+        const healed = Math.max(1, Math.round(p.maxHp * 0.25));
+        p.hp = Math.min(p.maxHp, p.hp + healed);
+        this.commitProfile(member);
+        this.sendProfile(member);
+      }
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} descubrió ${event.title}: todo el grupo recupera un 25 % de vida.`,
+        tone: 'good',
+      });
+    } else if (event.kind === 'tesoro') {
+      const coins = 30 + run.floorIndex * 15;
+      for (const member of members) {
+        const p = member.profile!;
+        p.money += coins;
+        p.essences += 2;
+        p.potions = Math.min(MAX_POTIONS, (p.potions ?? 0) + 1);
+        this.commitProfile(member);
+        this.sendProfile(member);
+      }
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} abrió ${event.title}: +${coins} monedas, +2 esencias y +1 poción para cada héroe.`,
+        tone: 'good',
+      });
+    } else if (event.kind === 'eco') {
+      for (const member of members) {
+        this.applyEffect(member, {
+          skillId: event.id,
+          kind: 'damage_buff',
+          value: 1.15,
+          expiresAt: now + 20_000,
+          sourceId: profile.id,
+          sourceName: event.title,
+        });
+        this.sendEffects(member, now);
+      }
+      this.broadcast(room, {
+        type: 'notice',
+        message: `${profile.name} escuchó ${event.title}: el grupo gana +15 % de daño durante 20 s.`,
+        tone: 'good',
+      });
+    }
+    this.sendDungeonState(room, run);
   }
 
   /** Recoge automáticamente una runa del sello si el jugador pisa su casilla. */
@@ -2948,11 +3639,27 @@ export class GameServer {
 
   private handleQuestClaim(session: Session, questId: string): void {
     const profile = session.profile!;
-    // Entregar también es remoto: el tablón sigue disponible, pero no es obligatorio volver.
+    const claimingQuest = getQuest(questId);
+    if (claimingQuest?.trialRole && !this.nearNpc(session, 'trainer')) {
+      this.sendError(
+        session,
+        'TOO_FAR',
+        'Vuelve con la Maestra Eira en Villa Raíz para recibir tu clase, vestimenta y arma.',
+      );
+      return;
+    }
+    // El resto de misiones se pueden entregar desde el diario en cualquier lugar.
     const result = claimQuest(profile, questId, this.partyMultiplierFor(profile));
     if (!result.ok) {
       this.sendError(session, result.code, result.message);
       return;
+    }
+    if (result.quest.rewardRoleWeapon) {
+      profile.maxHp = maxHpWithSkills(profile);
+      profile.hp = profile.maxHp;
+      session.cooldowns.clear();
+      session.skillReadyAt.clear();
+      this.clearEffects(session);
     }
     this.commitProfile(session);
     this.sendProfile(session);
@@ -3178,6 +3885,14 @@ export class GameServer {
 
   private handleAbilityLearn(session: Session, skillId: string): void {
     const profile = session.profile!;
+    if (profile.weapon === 'basic') {
+      this.sendError(
+        session,
+        'NO_CLASS',
+        'Todavía eres Aspirante. Completa la prueba de la Maestra Eira (Nv. 3) para elegir tu clase y recibir su vestimenta y arma.',
+      );
+      return;
+    }
     const result = learnSkill(profile, skillId);
     if (!result.ok) {
       this.sendError(session, result.code, result.message);
@@ -3551,6 +4266,7 @@ export class GameServer {
         this.tickWild(room, wild, now);
       }
 
+      this.tickRoomPortal(room, now);
       this.tickSummons(room, now);
 
       for (const session of [...room.sessions.values()]) {
@@ -4134,6 +4850,21 @@ export class GameServer {
           this.endDungeonRun(run, 'victory');
           return;
         }
+        if (!run.rocksSolved || !run.pathSolved) {
+          if (!run.portalBlockedNotified) {
+            run.portalBlockedNotified = true;
+            const pending: string[] = [];
+            if (!run.rocksSolved) pending.push('empujad las rocas hasta las placas');
+            if (!run.pathSolved) pending.push('conectad las piezas del sendero pisándolas para girarlas');
+            this.sendDungeonState(room, run);
+            this.broadcast(room, {
+              type: 'notice',
+              message: `El portal sigue bloqueado: ${pending.join(' y ')}.`,
+              tone: 'warn',
+            });
+          }
+          return;
+        }
         run.portalOpen = true;
         run.portalWaitingCount = 0;
         this.sendDungeonState(room, run);
@@ -4141,6 +4872,34 @@ export class GameServer {
           type: 'notice',
           message: `La puerta al Nivel ${run.floorIndex + 1} se ha abierto. Todo el grupo debe pisar una runa del portal a la vez.`,
           tone: 'good',
+        });
+        return;
+      }
+      const ambush = run.events.find((event) => event.kind === 'emboscada' && !event.done);
+      if (ambush && run.wavesSpawnedOnFloor >= 1) {
+        ambush.done = true;
+        run.discoveries += 1;
+        const sourceWave =
+          run.def.waves[range.start + Math.max(0, run.wavesSpawnedOnFloor - 1)] ?? run.def.waves[range.start];
+        if (sourceWave) {
+          let index = 0;
+          for (const enemy of sourceWave.enemies) {
+            const count = Math.max(
+              1,
+              Math.round(scaledEnemyCount(enemy.count, run.scaling.enemyCountMultiplier) * 0.4),
+            );
+            for (let i = 0; i < count; i++) {
+              const point = run.def.spawnPoints[index % run.def.spawnPoints.length]!;
+              index += 1;
+              this.spawnDungeonWild(run, room, enemy.speciesId, run.scaling.enemyLevel, point, now);
+            }
+          }
+        }
+        this.sendDungeonState(room, run);
+        this.broadcast(room, {
+          type: 'notice',
+          message: `¡Emboscada! ${ambush.description}`,
+          tone: 'warn',
         });
         return;
       }
@@ -4171,6 +4930,7 @@ export class GameServer {
       if (index !== undefined) distinctRunes.add(index);
     }
     const waiting = distinctRunes.size;
+    const required = this.portalRequiredPlayers(run, room);
     if (waiting !== run.portalWaitingCount) {
       const previous = run.portalWaitingCount;
       run.portalWaitingCount = waiting;
@@ -4178,12 +4938,12 @@ export class GameServer {
       if (waiting > previous) {
         this.broadcast(room, {
           type: 'notice',
-          message: `Runa del portal ocupada (${waiting}/${alive.length}).`,
+          message: `Panel del portal ocupado (${waiting}/${required}).`,
           tone: 'info',
         });
       }
     }
-    if (alive.length > 0 && onRunes.length === alive.length && distinctRunes.size === alive.length) {
+    if (required > 0 && waiting >= required) {
       this.advanceDungeonFloor(run, room);
     }
   }

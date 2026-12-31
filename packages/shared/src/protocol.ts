@@ -5,6 +5,7 @@ import type {
   Direction,
   DungeonResultSummary,
   DungeonStateSnapshot,
+  WorldPortalSnapshot,
   FriendInfo,
   Gender,
   InstantEffectKind,
@@ -23,6 +24,7 @@ import type {
   WildSpawn,
 } from './types';
 import { DIRECTIONS } from './types';
+import { isRoleId } from './content/roles';
 
 /* ----------------------------- Cliente -> Servidor ----------------------------- */
 
@@ -70,6 +72,7 @@ export type ClientMessage =
   | { type: 'friend:remove'; friendId: string }
   | { type: 'player:inspect'; playerId: string }
   | { type: 'admin:setLevel'; level: number }
+  | { type: 'admin:setRole'; role: RoleId }
   | { type: 'admin:god'; enabled: boolean }
   | { type: 'admin:killAll' }
   | { type: 'admin:teleport'; mapId: string }
@@ -200,6 +203,7 @@ export type ServerMessage =
   | { type: 'node:updated'; node: NodeState }
   | { type: 'party:updated'; party: PartySnapshot | null }
   | { type: 'party:invited'; fromId: string; fromName: string; fromRole: RoleId }
+  | { type: 'portal:updated'; portal: WorldPortalSnapshot | null }
   | { type: 'dungeon:state'; state: DungeonStateSnapshot }
   | { type: 'dungeon:result'; result: DungeonResultSummary }
   | { type: 'friends:updated'; friends: FriendInfo[] }
@@ -377,6 +381,10 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'admin:setLevel':
       if (!isInt(input.level) || input.level < 1 || input.level > 255) return null;
       return { type: 'admin:setLevel', level: input.level };
+
+    case 'admin:setRole':
+      if (!isRoleId(input.role)) return null;
+      return { type: 'admin:setRole', role: input.role };
 
     case 'admin:god':
       if (typeof input.enabled !== 'boolean') return null;

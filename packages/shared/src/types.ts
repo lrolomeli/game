@@ -277,6 +277,8 @@ export interface PublicPlayer {
   dir: Direction;
   gender: Gender;
   appearance: number;
+  /** null mientras el héroe es Aspirante y aún no elige clase con la Maestra Eira. */
+  role: RoleId | null;
 }
 
 export interface WildSpawn {
@@ -307,12 +309,27 @@ export interface NodeState {
   respawnAt: number | null;
 }
 
+export type PortalDangerTier = 'verde' | 'azul' | 'amarillo' | 'naranja' | 'rojo';
+
+export interface WorldPortalSnapshot {
+  id: string;
+  dungeonId: string;
+  dungeonName: string;
+  x: number;
+  y: number;
+  tier: PortalDangerTier;
+  color: string;
+  dangerLabel: string;
+  minParty: number;
+}
+
 export interface RoomSnapshot {
   mapId: MapId;
   channel: number;
   players: PublicPlayer[];
   wilds: WildSpawn[];
   nodes: NodeState[];
+  portal?: WorldPortalSnapshot | null;
 }
 
 export interface AttackHit {
@@ -406,6 +423,17 @@ export interface SummonSnapshot {
 
 export type DungeonOutcome = 'victory' | 'defeat';
 export type DungeonPuzzleMode = 'runas' | 'laberinto' | 'acertijo';
+export type DungeonEventKind = 'bendicion' | 'tesoro' | 'emboscada' | 'eco';
+
+export interface DungeonEventSnapshot {
+  id: string;
+  kind: DungeonEventKind;
+  title: string;
+  description: string;
+  done: boolean;
+  x?: number;
+  y?: number;
+}
 
 export interface DungeonStateSnapshot {
   runId: string;
@@ -415,6 +443,8 @@ export interface DungeonStateSnapshot {
   floor: number;
   totalFloors: number;
   floorName: string;
+  story: string;
+  events: DungeonEventSnapshot[];
   wave: number;
   totalWaves: number;
   /** Tiempo restante aproximado hasta la próxima oleada (ms) o null. */
@@ -434,6 +464,15 @@ export interface DungeonStateSnapshot {
     collected: number;
     runes: Array<{ id: string; x: number; y: number; collected: boolean; order?: number }>;
   };
+  /** Rocas empujables y placas de presión que bloquean el portal. */
+  rocks: Array<{ id: string; x: number; y: number; onPlate: boolean }>;
+  plates: Array<{ id: string; x: number; y: number; occupied: boolean }>;
+  rocksSolved: boolean;
+  /** Mini-juego de conectar caminos (solo en algunas mazmorras/niveles). */
+  pathPuzzle: {
+    solved: boolean;
+    tiles: Array<{ id: string; x: number; y: number; sides: number[] }>;
+  } | null;
   /** Salida al siguiente nivel: requiere que todo el grupo pise sus runas. */
   portal: {
     x: number;

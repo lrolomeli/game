@@ -101,8 +101,8 @@ export const RUTA_1_MAP: GameMapDef = {
       { x: 22, y: 4, toMapId: 'claro-tranquilo', toX: 2, toY: 9, toDir: 'right', requiredLevel: 1 },
       { x: 19, y: 23, toMapId: 'bosque-de-musgo', toX: 18, toY: 1, toDir: 'up', requiredLevel: 2 },
       { x: 20, y: 23, toMapId: 'bosque-de-musgo', toX: 18, toY: 1, toDir: 'up', requiredLevel: 2 },
-      { x: 30, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 18, toDir: 'down', requiredLevel: 1 },
-      { x: 31, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 18, toDir: 'down', requiredLevel: 1 },
+      { x: 30, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 15, toDir: 'down', requiredLevel: 1 },
+      { x: 31, y: 0, toMapId: 'ciudad-ambar', toX: 15, toY: 15, toDir: 'down', requiredLevel: 1 },
     ],
     // Sin curanderos fuera de Villa Raíz: las pociones y el botín son la única cura.
     npcs: [],

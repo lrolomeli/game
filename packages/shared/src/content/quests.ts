@@ -369,7 +369,7 @@ export const ROLE_TRIAL_QUESTS: readonly QuestDef[] = TRIAL_ROLES.map((role) => 
   return {
     id: `prueba-${role}`,
     title: `Prueba del ${def.name}`,
-    description: `Habla con la Maestra Eira en Villa Raíz y demuestra tu valor: caza 3 criaturas en Bosque de Musgo para reclamar tu ${weapon.name}.`,
+    description: `Habla con la Maestra Eira en Villa Raíz y demuestra tu valor: caza 3 criaturas en Bosque de Musgo para recibir la vestimenta y el arma de ${def.name}.`,
     kind: 'hunt',
     requiredLevel: 3,
     mapId: 'bosque-de-musgo',
@@ -409,6 +409,6 @@ export function visibleQuestsFor(profile: { role: RoleId; quests: Pick<QuestStat
   return ALL_QUESTS.filter(
     (quest) =>
       !quest.trialRole ||
-      (quest.trialRole === profile.role && profile.quests.some((state) => state.questId === quest.id)),
+      profile.quests.some((state) => state.questId === quest.id),
   );
 }

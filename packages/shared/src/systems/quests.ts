@@ -42,13 +42,26 @@ type QuestErr = { ok: false; code: string; message: string };
 
 /** Acepta una misión desde cualquier lugar si el nivel y el rol lo permiten. */
 export function acceptQuest(
-  profile: Pick<PlayerProfile, 'level' | 'quests'> & { role: RoleId },
+  profile: Pick<PlayerProfile, 'level' | 'quests' | 'weapon'> & { role: RoleId },
   questId: string,
 ): QuestOk | QuestErr {
   const quest = getQuest(questId);
   if (!quest) return { ok: false, code: 'UNKNOWN_QUEST', message: 'Esa misión no existe.' };
-  if (quest.trialRole && quest.trialRole !== profile.role) {
+  if (quest.trialRole && quest.trialRole !== profile.role && profile.weapon !== 'basic') {
     return { ok: false, code: 'WRONG_ROLE', message: 'Esa prueba pertenece a otro rol.' };
+  }
+  if (quest.trialRole && profile.weapon === 'basic') {
+    const activeTrial = profile.quests.some((state) => {
+      const other = getQuest(state.questId);
+      return Boolean(other?.trialRole) && state.status !== 'claimed';
+    });
+    if (activeTrial) {
+      return {
+        ok: false,
+        code: 'TRIAL_IN_PROGRESS',
+        message: 'Ya tienes una prueba de clase en curso. Complétala antes de elegir otra.',
+      };
+    }
   }
   if (profile.level < quest.requiredLevel) {
     return {
@@ -115,11 +128,17 @@ export function claimQuest(
       notices.push(`¡${creature.name} sube al nivel ${level}!`);
     }
   }
-  if (quest.rewardRoleWeapon) {
-    const weapon = WEAPONS[ROLES[profile.role].weapon];
+  if (quest.rewardRoleWeapon && quest.trialRole) {
+    const chosenRole = quest.trialRole;
+    const weapon = WEAPONS[ROLES[chosenRole].weapon];
+    profile.role = chosenRole;
     profile.weapon = weapon.id;
     profile.weaponLevel = 1;
-    notices.push(`¡Has obtenido el arma de tu rol: ${weapon.name}!`);
+    profile.skills = {};
+    profile.skillPoints = Math.max(profile.skillPoints, profile.level);
+    notices.push(
+      `¡La Maestra Eira te ha otorgado la vestimenta y el arma de ${ROLES[chosenRole].name}: ${weapon.name}!`,
+    );
   }
   return { ok: true, quest, notices };
 }

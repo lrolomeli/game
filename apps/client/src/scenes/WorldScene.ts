@@ -22,7 +22,9 @@ import {
   type ActiveEffectKind,
   type AttackHit,
   type Direction,
+  type RoleId,
   type DungeonStateSnapshot,
+  type WorldPortalSnapshot,
   type SpecialAttackPattern,
   type Gender,
   type GameMapDef,
@@ -53,6 +55,7 @@ interface LocalView {
   texture: string;
   gender: Gender;
   appearance: number;
+  role?: RoleId;
   x: number;
   y: number;
   dir: Direction;
@@ -67,6 +70,7 @@ interface RemoteView {
   name: string;
   gender: Gender;
   appearance: number;
+  role?: RoleId;
   texture: string;
   container: Phaser.GameObjects.Container;
   sprite: Phaser.GameObjects.Sprite;
@@ -204,6 +208,11 @@ export class WorldScene extends Phaser.Scene {
   private readonly runeViews = new Map<string, Phaser.GameObjects.Image>();
   private readonly runeLabelViews = new Map<string, Phaser.GameObjects.Text>();
   private readonly portalViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly eventViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly rockViews = new Map<string, Phaser.GameObjects.Graphics>();
+  private readonly plateViews = new Map<string, Phaser.GameObjects.Image>();
+  private readonly pathViews = new Map<string, Phaser.GameObjects.Graphics>();
+  private readonly worldPortalViews: Phaser.GameObjects.GameObject[] = [];
 
   private currentTarget: InteractTarget | null = null;
   private currentTargetSig = '';
@@ -297,6 +306,7 @@ export class WorldScene extends Phaser.Scene {
     this.bus.on(EVENTS.captureResult, this.handleCaptureResult, this);
     this.bus.on(EVENTS.levelUp, this.handleLevelUp, this);
     this.bus.on(EVENTS.dungeonState, this.handleDungeonState, this);
+    this.bus.on(EVENTS.portalUpdated, this.renderWorldPortal, this);
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleScaleResize, this);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -323,6 +333,7 @@ export class WorldScene extends Phaser.Scene {
       this.bus.off(EVENTS.captureResult, this.handleCaptureResult, this);
       this.bus.off(EVENTS.levelUp, this.handleLevelUp, this);
       this.bus.off(EVENTS.dungeonState, this.handleDungeonState, this);
+      this.bus.off(EVENTS.portalUpdated, this.renderWorldPortal, this);
       this.scale.off(Phaser.Scale.Events.RESIZE, this.handleScaleResize, this);
       window.removeEventListener('keydown', this.onDomKeyDown);
       window.removeEventListener('keyup', this.onDomKeyUp);
@@ -464,7 +475,7 @@ export class WorldScene extends Phaser.Scene {
     const originX = local.container.x;
     const originY = local.container.y;
     const frameName = local.sprite.frame.name;
-    local.sprite.play(walkAnimKey(local.gender, local.appearance, dir), true);
+    local.sprite.play(walkAnimKey(local.gender, local.appearance, dir, local.role), true);
     this.bridge.sendMove(targetX, targetY, dir);
     if (exit) local.traveling = true;
     if (speed > 1.05) {
@@ -557,6 +568,11 @@ export class WorldScene extends Phaser.Scene {
     this.runeViews.clear();
     this.runeLabelViews.clear();
     this.portalViews.clear();
+    this.eventViews.clear();
+    this.rockViews.clear();
+    this.plateViews.clear();
+    this.pathViews.clear();
+    this.worldPortalViews.length = 0;
     this.currentTarget = null;
     this.currentTargetSig = '';
     this.mapId = null;
@@ -629,6 +645,7 @@ export class WorldScene extends Phaser.Scene {
       this.nodeViews.set(node.id, sprite);
     }
 
+    this.renderWorldPortal(room.portal ?? null);
     for (const wild of room.wilds) this.addWild(wild);
     for (const player of room.players) {
       if (player.id !== profile.id) this.addRemote(player);
@@ -1032,18 +1049,21 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private addLocal(profile: PlayerProfile): void {
-    const texture = playerTexture(profile.gender, profile.appearance);
+    const role = profile.weapon === 'basic' ? undefined : profile.role;
+    const texture = playerTexture(profile.gender, profile.appearance, role);
     const pos = this.tilePosition(profile.x, profile.y);
     const container = this.add.container(pos.x, pos.y).setDepth(6);
+    const shadow = this.add.ellipse(0, -1, 13, 5, 0x120c14, 0.32);
     const sprite = this.add.sprite(0, 0, texture).setOrigin(0.5, 1).setFrame(baseFrame(profile.dir));
     const label = this.makeNameLabel(profile.name, '#ffe38a');
-    container.add([sprite, label]);
+    container.add([shadow, sprite, label]);
     this.local = {
       container,
       sprite,
       texture,
       gender: profile.gender,
       appearance: profile.appearance,
+      role,
       x: profile.x,
       y: profile.y,
       dir: profile.dir,
@@ -1056,12 +1076,14 @@ export class WorldScene extends Phaser.Scene {
 
   private addRemote(player: PublicPlayer): void {
     if (this.remotes.has(player.id)) return;
-    const texture = playerTexture(player.gender, player.appearance);
+    const role = player.role ?? undefined;
+    const texture = playerTexture(player.gender, player.appearance, role);
     const pos = this.tilePosition(player.x, player.y);
     const container = this.add.container(pos.x, pos.y).setDepth(5);
+    const shadow = this.add.ellipse(0, -1, 13, 5, 0x120c14, 0.3);
     const sprite = this.add.sprite(0, 0, texture).setOrigin(0.5, 1).setFrame(baseFrame(player.dir));
     const label = this.makeNameLabel(player.name, '#f7f1df');
-    container.add([sprite, label]);
+    container.add([shadow, sprite, label]);
     container.setInteractive(new Phaser.Geom.Rectangle(-9, -26, 18, 28), Phaser.Geom.Rectangle.Contains);
     container.on('pointerdown', () => {
       const now = this.time.now;
@@ -1079,6 +1101,7 @@ export class WorldScene extends Phaser.Scene {
       name: player.name,
       gender: player.gender,
       appearance: player.appearance,
+      role,
       texture,
       container,
       sprite,
@@ -1107,7 +1130,8 @@ export class WorldScene extends Phaser.Scene {
     if (boss) label.setColor('#ff9a62');
     const barBg = this.add.rectangle(0, -18 - lift, boss ? 30 : 16, boss ? 6 : 4, 0x241820).setOrigin(0.5, 0.5);
     const barFill = this.add.rectangle(boss ? -14 : -7.5, -18 - lift, boss ? 28 : 15, boss ? 4 : 2.5, 0x5ad16a).setOrigin(0, 0.5);
-    const children: Phaser.GameObjects.GameObject[] = [sprite, label, barBg, barFill];
+    const shadow = this.add.ellipse(0, -1, 14 * scale, 5 * scale, 0x120c14, 0.3);
+    const children: Phaser.GameObjects.GameObject[] = [shadow, sprite, label, barBg, barFill];
     if (dungeon) {
       // Las bestias de la mazmorra se ven retorcidas: tono enfermizo y ojos rojos.
       sprite.setTint(boss ? 0xff6a4a : 0xa85078);
@@ -1377,7 +1401,7 @@ export class WorldScene extends Phaser.Scene {
     }
     remote.moving = true;
     remote.dir = next.dir;
-    remote.sprite.play(walkAnimKey(remote.gender, remote.appearance, next.dir), true);
+    remote.sprite.play(walkAnimKey(remote.gender, remote.appearance, next.dir, remote.role), true);
     const destination = this.tilePosition(next.x, next.y);
     remote.tween = this.tweens.add({
       targets: remote.container,
@@ -1411,6 +1435,40 @@ export class WorldScene extends Phaser.Scene {
     return null;
   }
 
+  /** Dibuja el portal dinámico del mundo con el color de su nivel de peligro. */
+  private renderWorldPortal(portal: WorldPortalSnapshot | null): void {
+    for (const object of this.worldPortalViews) object.destroy();
+    this.worldPortalViews.length = 0;
+    if (!portal || !this.mapId) return;
+    const pos = this.tilePosition(portal.x, portal.y);
+    const tint = parseInt(portal.color.replace('#', ''), 16);
+    const color = Number.isFinite(tint) ? tint : 0x5bd7ff;
+    const ring = this.add.graphics().setDepth(5);
+    ring.lineStyle(3, color, 0.9);
+    ring.strokeCircle(pos.x, pos.y - 4, 13);
+    const orb = this.add
+      .image(pos.x, pos.y - 8, 'fx_orb')
+      .setDepth(6)
+      .setTint(color)
+      .setScale(1.9)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: orb,
+      scale: 2.4,
+      alpha: 0.75,
+      yoyo: true,
+      repeat: -1,
+      duration: 760,
+      ease: 'Sine.easeInOut',
+    });
+    const modeLabel = portal.minParty <= 1 ? 'individual' : `party de ${portal.minParty}`;
+    const label = this.makeLabel(`Portal ${portal.tier} · ${portal.dangerLabel} · ${modeLabel}`, portal.color, 15, 0.25)
+      .setOrigin(0.5)
+      .setPosition(pos.x, pos.y - 27)
+      .setDepth(8);
+    this.worldPortalViews.push(ring, orb, label);
+  }
+
   /** Dibuja runas del sello, portal y pistas de descubrimiento de la mazmorra. */
   private handleDungeonState(state: DungeonStateSnapshot | null): void {
     const isDungeon = this.mapId ? getMap(this.mapId).kind === 'dungeon' : false;
@@ -1418,9 +1476,17 @@ export class WorldScene extends Phaser.Scene {
       for (const image of this.runeViews.values()) image.destroy();
       for (const label of this.runeLabelViews.values()) label.destroy();
       for (const image of this.portalViews.values()) image.destroy();
+      for (const image of this.eventViews.values()) image.destroy();
+      for (const graphics of this.rockViews.values()) graphics.destroy();
+      for (const image of this.plateViews.values()) image.destroy();
+      for (const graphics of this.pathViews.values()) graphics.destroy();
       this.runeViews.clear();
       this.runeLabelViews.clear();
       this.portalViews.clear();
+      this.eventViews.clear();
+      this.rockViews.clear();
+      this.plateViews.clear();
+      this.pathViews.clear();
       return;
     }
     const active = new Set<string>();
@@ -1507,6 +1573,117 @@ export class WorldScene extends Phaser.Scene {
       if (activePortal.has(id)) continue;
       image.destroy();
       this.portalViews.delete(id);
+    }
+
+    const activeEvents = new Set<string>();
+    for (const event of state.events) {
+      if (event.done || event.x === undefined || event.y === undefined) continue;
+      activeEvents.add(event.id);
+      let image = this.eventViews.get(event.id);
+      if (!image) {
+        const pos = this.tilePosition(event.x, event.y);
+        const tint = event.kind === 'bendicion' ? 0x8ef08a : event.kind === 'tesoro' ? 0xffe17a : 0xc78cff;
+        image = this.add.image(pos.x, pos.y - 8, 'fx_orb').setDepth(6).setTint(tint).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({
+          targets: image,
+          scale: 1.5,
+          alpha: 0.65,
+          yoyo: true,
+          repeat: -1,
+          duration: 780,
+          ease: 'Sine.easeInOut',
+        });
+        this.eventViews.set(event.id, image);
+      }
+    }
+    for (const [id, image] of [...this.eventViews.entries()]) {
+      if (activeEvents.has(id)) continue;
+      image.destroy();
+      this.eventViews.delete(id);
+    }
+
+    const activePlates = new Set<string>();
+    for (const plate of state.plates) {
+      activePlates.add(plate.id);
+      let image = this.plateViews.get(plate.id);
+      if (!image) {
+        const pos = this.tilePosition(plate.x, plate.y);
+        image = this.add
+          .image(pos.x, pos.y - 5, 'fx_orb')
+          .setDepth(4)
+          .setScale(0.75)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.plateViews.set(plate.id, image);
+      }
+      image.setTint(plate.occupied ? 0xffe17a : 0x55ddff).setAlpha(plate.occupied ? 0.95 : 0.65);
+    }
+    for (const [id, image] of [...this.plateViews.entries()]) {
+      if (activePlates.has(id)) continue;
+      image.destroy();
+      this.plateViews.delete(id);
+    }
+
+    const activeRocks = new Set<string>();
+    for (const rock of state.rocks) {
+      activeRocks.add(rock.id);
+      let graphics = this.rockViews.get(rock.id);
+      if (!graphics) {
+        graphics = this.add.graphics().setDepth(6);
+        this.rockViews.set(rock.id, graphics);
+      }
+      const pos = this.tilePosition(rock.x, rock.y);
+      graphics.clear();
+      graphics.fillStyle(rock.onPlate ? 0x9ed48a : 0x8a7a6a, 1);
+      graphics.fillCircle(pos.x, pos.y - 6, 9);
+      graphics.lineStyle(2, 0x2b2130, 1);
+      graphics.strokeCircle(pos.x, pos.y - 6, 9);
+      graphics.fillStyle(0xc4b7a3, 0.8);
+      graphics.fillCircle(pos.x - 3, pos.y - 9, 2.5);
+    }
+    for (const [id, graphics] of [...this.rockViews.entries()]) {
+      if (activeRocks.has(id)) continue;
+      graphics.destroy();
+      this.rockViews.delete(id);
+    }
+
+    const activePath = new Set<string>();
+    if (state.pathPuzzle) {
+      const solved = state.pathPuzzle.solved;
+      const color = solved ? 0x8ef08a : 0x5bd7ff;
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ] as const;
+      for (const tile of state.pathPuzzle.tiles) {
+        activePath.add(tile.id);
+        let graphics = this.pathViews.get(tile.id);
+        if (!graphics) {
+          graphics = this.add.graphics().setDepth(5);
+          this.pathViews.set(tile.id, graphics);
+        }
+        const pos = this.tilePosition(tile.x, tile.y);
+        const cx = pos.x;
+        const cy = pos.y - 6;
+        graphics.clear();
+        graphics.fillStyle(0x21182a, 0.72);
+        graphics.fillRoundedRect(cx - 13, cy - 13, 26, 26, 5);
+        graphics.lineStyle(2, color, 0.75);
+        graphics.strokeRoundedRect(cx - 13, cy - 13, 26, 26, 5);
+        graphics.lineStyle(5, color, 0.95);
+        for (const side of tile.sides) {
+          const [dx, dy] = dirs[side]!;
+          graphics.lineBetween(cx, cy, cx + dx * 13, cy + dy * 13);
+        }
+        graphics.fillStyle(color, 1);
+        graphics.fillCircle(cx, cy, 3.5);
+      }
+    }
+    for (const [id, graphics] of [...this.pathViews.entries()]) {
+      if (activePath.has(id)) continue;
+      graphics.destroy();
+      this.pathViews.delete(id);
     }
   }
 

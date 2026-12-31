@@ -1,4 +1,5 @@
 import type { DungeonDef } from './types';
+import { DUNGEON_FEATURES } from './features';
 import type { SpeciesId } from '../../types';
 import { ARENA_META } from '../maps/arenas';
 
@@ -12,6 +13,10 @@ interface ZoneDungeonTemplate {
   bossName: string;
   bossLevel: number;
   color: string;
+  /** Se puede entrar en solitario (minParty 1). */
+  solo?: boolean;
+  /** Jugadores mínimos para los paneles cooperativos (por defecto 4, o 5 en mazmorras tardías). */
+  requiredParty?: number;
   /** Nivel final con dos jefes diferentes a la vez. */
   duo?: boolean;
   /** Jefe que invoca refuerzos periódicamente. */
@@ -24,6 +29,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
     name: 'Foso de la Ruta',
     requiredLevel: 2,
     enemyLevel: 4,
+    solo: true,
     species: ['hojaverde', 'charquito', 'brasita'],
     bossSpecies: 'espinillo',
     bossName: 'Rey Espinillo de la Ruta',
@@ -35,6 +41,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
     name: 'Santuario del Claro',
     requiredLevel: 3,
     enemyLevel: 3,
+    solo: true,
     species: ['hojaverde', 'charquito', 'brasita'],
     bossSpecies: 'hojaverde',
     bossName: 'Hojaverde Ancestral',
@@ -57,6 +64,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
     name: 'Sima del Lago',
     requiredLevel: 8,
     enemyLevel: 12,
+    solo: true,
     species: ['burbujin', 'chispin', 'charquito'],
     bossSpecies: 'burbujin',
     bossName: 'Burbujín Abisal',
@@ -68,6 +76,7 @@ const TEMPLATES: ZoneDungeonTemplate[] = [
     name: 'Madriguera de Musgo',
     requiredLevel: 5,
     enemyLevel: 10,
+    solo: true,
     species: ['musgolin', 'espinillo', 'charquito'],
     bossSpecies: 'espinillo',
     bossName: 'Espinillo Cavernario',
@@ -195,6 +204,7 @@ function buildZoneDungeon(t: ZoneDungeonTemplate, index: number): DungeonDef {
   const essences = Math.max(2, Math.floor(base / 8));
   const animabolas = Math.max(3, Math.floor(base / 20));
   const arena = ARENA_META[t.id];
+  const minParty = t.solo ? 1 : Math.min(5, Math.max(4, t.requiredParty ?? (index >= 8 ? 5 : 4)));
   const duo = t.duo ?? index % 3 === 1;
   const summoner = t.summoner ?? index % 2 === 1;
   const hpMultiplier = 14 + Math.min(16, Math.floor(base / 12));
@@ -238,18 +248,19 @@ function buildZoneDungeon(t: ZoneDungeonTemplate, index: number): DungeonDef {
   return {
     id: t.id,
     name: t.name,
-    description: `Mazmorra de ${t.name}: tres niveles con oleadas de criaturas de nivel ${base}, sellos de runas, laberintos y acertijos, guardianes intermedios y ${duo ? 'dos jefes finales distintos' : 'un jefe final propio'}: ${t.bossName}${duo ? ` y su Eco` : ''}.`,
+    description: `Mazmorra de ${t.name}: tres niveles con oleadas de criaturas de nivel ${base}, sellos de runas, laberintos y acertijos, guardianes intermedios y ${duo ? 'dos jefes finales distintos' : 'un jefe final propio'}: ${t.bossName}${duo ? ` y su Eco` : ''}. ${t.solo ? 'Se puede explorar en solitario o en party.' : `Requiere una party de al menos ${minParty} héroes para activar los paneles cooperativos.`}`,
     arenaMapId: arena.mapId,
     requiredLevel: t.requiredLevel,
     enemyLevel: base,
-    minParty: 2,
+    minParty,
     maxParty: 5,
-    recommendedParty: 4,
+    recommendedParty: t.solo ? 3 : minParty,
     spawnPoints: arena.spawnPoints,
     altar: { ...arena.altar, maxHp: 500 + Math.round(base * 25) },
     waves,
     boss: primaryBoss,
     ...(secondBoss ? { bosses: [primaryBoss, secondBoss] } : {}),
+    features: DUNGEON_FEATURES[t.id]!,
     startDelayMs: 4500,
     waveDelayMs: 3200,
     timeLimitMs: 1_800_000,

@@ -560,6 +560,56 @@ const EYE = rgb('#241a22');
 const OUTLINE = C.outline;
 
 type SpriteStyle = 'm' | 'f';
+type RoleStyle = 'warrior' | 'cleric' | 'assassin' | 'sorcerer' | 'archer' | 'gunslinger' | 'summoner';
+const PLAYER_ROLES: RoleStyle[] = ['warrior', 'cleric', 'assassin', 'sorcerer', 'archer', 'gunslinger', 'summoner'];
+const ROLE_OUTFITS: Record<RoleStyle, Partial<Palette>> = {
+  warrior: {
+    cap: rgb('#c7d0dc'), capDark: rgb('#7e8a99'),
+    shirt: rgb('#b23a3a'), shirtDark: rgb('#7a2424'),
+    pants: rgb('#3a3f4a'), pantsDark: rgb('#252932'),
+    pack: rgb('#d4a64a'), packDark: rgb('#8f6a2b'),
+  },
+  cleric: {
+    cap: rgb('#fff7e0'), capDark: rgb('#d8c79a'),
+    shirt: rgb('#f6f0dc'), shirtDark: rgb('#cdbf9e'),
+    pants: rgb('#e8d9b0'), pantsDark: rgb('#b8a57c'),
+    pack: rgb('#f0c24f'), packDark: rgb('#b18425'),
+  },
+  assassin: {
+    cap: rgb('#4a4a5a'), capDark: rgb('#2c2c38'),
+    shirt: rgb('#35313f'), shirtDark: rgb('#211e28'),
+    pants: rgb('#2b2933'), pantsDark: rgb('#1b1921'),
+    pack: rgb('#8a4ab8'), packDark: rgb('#5f2f82'),
+  },
+  sorcerer: {
+    cap: rgb('#6c45b8'), capDark: rgb('#452b7a'),
+    shirt: rgb('#7d55c8'), shirtDark: rgb('#553394'),
+    pants: rgb('#3a3155'), pantsDark: rgb('#28213c'),
+    pack: rgb('#5bd7ff'), packDark: rgb('#2f92b8'),
+  },
+  archer: {
+    cap: rgb('#3f8f5a'), capDark: rgb('#276040'),
+    shirt: rgb('#5aa85a'), shirtDark: rgb('#37723c'),
+    pants: rgb('#6a5236'), pantsDark: rgb('#483624'),
+    pack: rgb('#d9b36a'), packDark: rgb('#9a7a3c'),
+  },
+  gunslinger: {
+    cap: rgb('#7a5236'), capDark: rgb('#4f3420'),
+    shirt: rgb('#a85a35'), shirtDark: rgb('#703a22'),
+    pants: rgb('#3f3a4a'), pantsDark: rgb('#292631'),
+    pack: rgb('#e0a24a'), packDark: rgb('#9f6a2a'),
+  },
+  summoner: {
+    cap: rgb('#2f9aa8'), capDark: rgb('#1f6b77'),
+    shirt: rgb('#3fb8c8'), shirtDark: rgb('#2b8594'),
+    pants: rgb('#2f3f55'), pantsDark: rgb('#1f2a3a'),
+    pack: rgb('#f4cf5e'), packDark: rgb('#b38b2e'),
+  },
+};
+function paletteForRole(base: Palette, role?: RoleStyle): Palette {
+  return role ? { ...base, ...ROLE_OUTFITS[role], hair: base.hair } : base;
+}
+
 const PLAYER_PALETTES: Palette[] = [
   {
     cap: rgb('#d94a3d'),
@@ -632,17 +682,40 @@ function drawArmsFront(img: PNG, frame: number, pal: Palette): void {
   rect(img, 12, rightY + 4, 2, 1, SKIN);
 }
 
-function drawFrontFrame(pal: Palette, up: boolean, frame: number, style: SpriteStyle = 'm'): PNG {
+function drawFrontFrame(pal: Palette, up: boolean, frame: number, style: SpriteStyle = 'm', variant = 0, role?: RoleStyle): PNG {
   const img = makeImage(16, 24);
   drawLegsFront(img, frame, pal);
 
-  // Torso
+  // Torso con más volumen, cinturón y detalles por apariencia.
   rect(img, 4, 11, 8, 6, pal.shirt);
   rect(img, 4, 11, 1, 6, pal.shirtDark);
   rect(img, 11, 11, 1, 6, pal.shirtDark);
-  rect(img, 7, 12, 1, 5, pal.shirtDark);
+  rect(img, 6, 11, 4, 1, pal.shirtDark);
+  rect(img, 7, 12, 1, 3, pal.shirtDark);
+  rect(img, 5, 12, 1, 2, pal.shirt);
+  rect(img, 4, 15, 8, 1, pal.packDark);
+  put(img, 7, 15, C.gold);
+  put(img, 8, 15, C.gold);
   rect(img, 4, 16, 8, 1, pal.pantsDark);
   drawArmsFront(img, frame, pal);
+  // Variantes de equipamiento: 0 correas, 1 capa/hombros, 2 tabardo.
+  if (variant === 0) {
+    for (const [x, y] of [[5, 12], [6, 13], [7, 14], [8, 15]] as const) put(img, x, y, pal.pack);
+    rect(img, 3, 11, 1, 2, pal.packDark);
+    rect(img, 12, 11, 1, 2, pal.packDark);
+  } else if (variant === 1) {
+    rect(img, 1, 11, 2, 4, pal.pack);
+    rect(img, 2, 11, 1, 4, pal.packDark);
+    rect(img, 13, 11, 2, 4, pal.pack);
+    rect(img, 13, 11, 1, 4, pal.packDark);
+    rect(img, 4, 11, 2, 1, pal.shirtDark);
+    rect(img, 10, 11, 2, 1, pal.shirtDark);
+  } else {
+    rect(img, 6, 11, 4, 5, pal.pack);
+    rect(img, 7, 11, 2, 5, pal.packDark);
+    rect(img, 3, 11, 2, 1, pal.packDark);
+    rect(img, 11, 11, 2, 1, pal.packDark);
+  }
 
   if (up) {
     // Mochila y nuca
@@ -705,11 +778,60 @@ function drawFrontFrame(pal: Palette, up: boolean, frame: number, style: SpriteS
     put(img, 7, 10, SKIN_DARK);
     put(img, 8, 10, SKIN_DARK);
   }
+  // Accesorios de cabeza distintos para que cada apariencia tenga silueta propia.
+  if (variant === 1) {
+    rect(img, 3, 2, 10, 2, pal.hair);
+    rect(img, 3, 4, 10, 1, pal.cap);
+    rect(img, 2, 4, 1, 2, pal.capDark);
+    rect(img, 13, 4, 1, 2, pal.capDark);
+    rect(img, 4, 2, 4, 1, pal.capDark);
+  } else if (variant === 2) {
+    triangle(img, 8, 0, 3, 5, 13, 5, pal.capDark);
+    triangle(img, 8, 1, 4.5, 4.5, 11.5, 4.5, pal.cap);
+    rect(img, 2, 5, 12, 1, pal.capDark);
+    put(img, 7, 2, pal.pack);
+    put(img, 8, 2, pal.packDark);
+  }
+  if (role === 'warrior') {
+    rect(img, 2, 11, 3, 1, pal.cap);
+    rect(img, 11, 11, 3, 1, pal.cap);
+    rect(img, 7, 13, 2, 2, C.gold);
+    rect(img, 7, 3, 2, 1, pal.capDark);
+  } else if (role === 'cleric') {
+    rect(img, 6, 12, 1, 4, C.gold);
+    rect(img, 5, 13, 3, 1, C.gold);
+    put(img, 8, 2, C.gold);
+  } else if (role === 'assassin') {
+    rect(img, 5, 9, 6, 1, pal.packDark);
+    put(img, 4, 9, pal.packDark);
+    put(img, 11, 9, pal.packDark);
+    rect(img, 7, 12, 1, 3, pal.pack);
+  } else if (role === 'sorcerer') {
+    triangle(img, 8, 0, 3, 5, 13, 5, pal.capDark);
+    triangle(img, 8, 1, 4.5, 4.5, 11.5, 4.5, pal.cap);
+    rect(img, 2, 5, 12, 1, pal.capDark);
+    put(img, 8, 2, C.gold);
+    rect(img, 4, 13, 8, 1, pal.pack);
+  } else if (role === 'archer') {
+    put(img, 12, 2, pal.pack);
+    put(img, 13, 1, pal.packDark);
+    for (const [x, y] of [[4, 12], [5, 13], [6, 14]] as const) put(img, x, y, pal.packDark);
+  } else if (role === 'gunslinger') {
+    rect(img, 2, 4, 12, 1, pal.capDark);
+    rect(img, 4, 1, 8, 3, pal.cap);
+    rect(img, 5, 1, 6, 1, pal.pack);
+    rect(img, 4, 14, 8, 2, pal.shirtDark);
+  } else if (role === 'summoner') {
+    rect(img, 4, 3, 8, 1, C.gold);
+    rect(img, 7, 2, 2, 1, C.gold);
+    rect(img, 6, 12, 4, 2, pal.pack);
+    put(img, 7, 13, pal.packDark);
+  }
   addOutline(img, OUTLINE);
   return img;
 }
 
-function drawLeftFrame(pal: Palette, frame: number, style: SpriteStyle = 'm'): PNG {
+function drawLeftFrame(pal: Palette, frame: number, style: SpriteStyle = 'm', variant = 0, role?: RoleStyle): PNG {
   const img = makeImage(16, 24);
   // Piernas de perfil
   if (frame === 1) {
@@ -738,10 +860,20 @@ function drawLeftFrame(pal: Palette, frame: number, style: SpriteStyle = 'm'): P
     rect(img, 11, 14, 2, 1, pal.packDark);
   }
 
-  // Torso de perfil
+  // Torso de perfil con cinturón y variantes de espalda.
   rect(img, 5, 11, 6, 6, pal.shirt);
   rect(img, 10, 11, 1, 6, pal.shirtDark);
+  rect(img, 6, 11, 3, 1, pal.shirtDark);
+  rect(img, 5, 15, 6, 1, pal.packDark);
+  put(img, 7, 15, C.gold);
   rect(img, 5, 16, 6, 1, pal.pantsDark);
+  if (variant === 1) {
+    rect(img, 10, 11, 2, 4, pal.pack);
+    rect(img, 11, 11, 1, 4, pal.packDark);
+  } else if (variant === 2) {
+    rect(img, 6, 11, 1, 4, pal.pack);
+    rect(img, 7, 12, 1, 3, pal.packDark);
+  }
 
   // Brazo que se balancea
   if (frame === 1) {
@@ -780,12 +912,50 @@ function drawLeftFrame(pal: Palette, frame: number, style: SpriteStyle = 'm'): P
     put(img, 4, 10, SKIN_DARK);
     put(img, 8, 10, SKIN);
   }
+  if (variant === 1) {
+    rect(img, 4, 2, 8, 2, pal.hair);
+    rect(img, 4, 4, 8, 1, pal.cap);
+    rect(img, 3, 4, 1, 2, pal.capDark);
+  } else if (variant === 2) {
+    triangle(img, 8, 0, 3, 5, 13, 5, pal.capDark);
+    triangle(img, 8, 1, 4.5, 4.5, 11.5, 4.5, pal.cap);
+    rect(img, 2, 5, 12, 1, pal.capDark);
+    put(img, 7, 2, pal.pack);
+  }
+  if (role === 'warrior') {
+    rect(img, 5, 11, 2, 1, pal.cap);
+    rect(img, 7, 13, 2, 2, C.gold);
+  } else if (role === 'cleric') {
+    rect(img, 6, 12, 1, 4, C.gold);
+    rect(img, 5, 13, 3, 1, C.gold);
+  } else if (role === 'assassin') {
+    rect(img, 4, 9, 5, 1, pal.packDark);
+    rect(img, 6, 12, 1, 3, pal.pack);
+  } else if (role === 'sorcerer') {
+    triangle(img, 8, 0, 3, 5, 13, 5, pal.capDark);
+    triangle(img, 8, 1, 4.5, 4.5, 11.5, 4.5, pal.cap);
+    rect(img, 2, 5, 12, 1, pal.capDark);
+    put(img, 8, 2, C.gold);
+  } else if (role === 'archer') {
+    put(img, 9, 2, pal.pack);
+    put(img, 10, 1, pal.packDark);
+    put(img, 4, 13, pal.pack);
+    put(img, 5, 14, pal.packDark);
+  } else if (role === 'gunslinger') {
+    rect(img, 2, 4, 12, 1, pal.capDark);
+    rect(img, 4, 1, 8, 3, pal.cap);
+    rect(img, 5, 1, 6, 1, pal.pack);
+  } else if (role === 'summoner') {
+    rect(img, 5, 3, 6, 1, C.gold);
+    put(img, 8, 2, C.gold);
+  }
 
   addOutline(img, OUTLINE);
   return img;
 }
 
-function makePlayerSheet(pal: Palette, style: SpriteStyle): PNG {
+function makePlayerSheet(pal: Palette, style: SpriteStyle, variant = 0, role?: RoleStyle): PNG {
+  const rolePal = paletteForRole(pal, role);
   const sheet = makeImage(64, 96);
   const frames: Record<'down' | 'left' | 'right' | 'up', PNG[]> = {
     down: [],
@@ -794,11 +964,11 @@ function makePlayerSheet(pal: Palette, style: SpriteStyle): PNG {
     up: [],
   };
   for (let f = 0; f < 4; f++) {
-    frames.down.push(drawFrontFrame(pal, false, f, style));
-    const left = drawLeftFrame(pal, f, style);
+    frames.down.push(drawFrontFrame(rolePal, false, f, style, variant, role));
+    const left = drawLeftFrame(rolePal, f, style, variant, role);
     frames.left.push(left);
     frames.right.push(flipHorizontal(left));
-    frames.up.push(drawFrontFrame(pal, true, f, style));
+    frames.up.push(drawFrontFrame(rolePal, true, f, style, variant, role));
   }
   const order: Array<keyof typeof frames> = ['down', 'left', 'right', 'up'];
   order.forEach((dir, row) => {
@@ -808,8 +978,8 @@ function makePlayerSheet(pal: Palette, style: SpriteStyle): PNG {
 }
 
 /** Retrato 32×48 (2×) del frame idle mirando al frente para la UI. */
-function makePortrait(pal: Palette, style: SpriteStyle): PNG {
-  const frame = drawFrontFrame(pal, false, 0, style);
+function makePortrait(pal: Palette, style: SpriteStyle, variant = 0, role?: RoleStyle): PNG {
+  const frame = drawFrontFrame(paletteForRole(pal, role), false, 0, style, variant, role);
   const out = makeImage(32, 48);
   for (let y = 0; y < 24; y++) {
     for (let x = 0; x < 16; x++) {
@@ -1577,11 +1747,19 @@ const styles: SpriteStyle[] = ['m', 'f'];
 for (const style of styles) {
   PLAYER_PALETTES.forEach((palette, index) => {
     const sheetName = `player_${style}_${index}.png`;
-    save(sheetName, makePlayerSheet(palette, style));
+    save(sheetName, makePlayerSheet(palette, style, index % 3));
     generatedFiles.push(sheetName);
     const portraitName = `portrait_${style}_${index}.png`;
-    save(portraitName, makePortrait(palette, style));
+    save(portraitName, makePortrait(palette, style, index % 3));
     generatedFiles.push(portraitName);
+    for (const role of PLAYER_ROLES) {
+      const roleSheet = `player_${style}_${index}_${role}.png`;
+      save(roleSheet, makePlayerSheet(palette, style, index % 3, role));
+      generatedFiles.push(roleSheet);
+      const rolePortrait = `portrait_${style}_${index}_${role}.png`;
+      save(rolePortrait, makePortrait(palette, style, index % 3, role));
+      generatedFiles.push(rolePortrait);
+    }
   });
 }
 

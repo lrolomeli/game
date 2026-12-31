@@ -1,4 +1,15 @@
-import type { MapId, SpeciesId, TilePos } from '../../types';
+import type { DungeonPuzzleMode, MapId, SpeciesId, TilePos } from '../../types';
+
+export type DungeonFeatureEventKind = 'bendicion' | 'tesoro' | 'eco' | 'ninguno';
+
+/** Contenido único de cada mazmorra por nivel: sello, rocas, sendero, emboscadas y eventos. */
+export interface DungeonFeaturesDef {
+  puzzleModes: [DungeonPuzzleMode, DungeonPuzzleMode, DungeonPuzzleMode];
+  rockFloors: number[];
+  pathFloors: number[];
+  ambushFloors: number[];
+  eventKinds: [DungeonFeatureEventKind, DungeonFeatureEventKind, DungeonFeatureEventKind];
+}
 
 export interface DungeonEnemyDef {
   speciesId: SpeciesId;
@@ -51,6 +62,8 @@ export interface DungeonDef {
   boss: DungeonBossDef;
   /** Algunos niveles finales tienen dos jefes distintos a la vez. */
   bosses?: DungeonBossDef[];
+  /** Combinación única de mecánicas y eventos de la mazmorra. */
+  features: DungeonFeaturesDef;
   startDelayMs: number;
   waveDelayMs: number;
   timeLimitMs: number;

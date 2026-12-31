@@ -1,0 +1,96 @@
+import type { DungeonFeaturesDef } from './types';
+
+/** Perfil único de mecánicas por mazmorra (3 niveles). */
+export const DUNGEON_FEATURES: Record<string, DungeonFeaturesDef> = {
+  'defensa-villa-raiz': {
+    puzzleModes: ['runas', 'laberinto', 'acertijo'],
+    rockFloors: [2],
+    pathFloors: [1],
+    ambushFloors: [2],
+    eventKinds: ['bendicion', 'tesoro', 'eco'],
+  },
+  'foso-de-la-ruta': {
+    puzzleModes: ['runas', 'acertijo', 'laberinto'],
+    rockFloors: [1],
+    pathFloors: [2],
+    ambushFloors: [1, 3],
+    eventKinds: ['bendicion', 'ninguno', 'tesoro'],
+  },
+  'santuario-del-claro': {
+    puzzleModes: ['laberinto', 'runas', 'acertijo'],
+    rockFloors: [],
+    pathFloors: [1, 3],
+    ambushFloors: [2],
+    eventKinds: ['ninguno', 'tesoro', 'eco'],
+  },
+  'guarida-de-musgo': {
+    puzzleModes: ['acertijo', 'laberinto', 'runas'],
+    rockFloors: [3],
+    pathFloors: [1],
+    ambushFloors: [1, 2],
+    eventKinds: ['bendicion', 'eco', 'ninguno'],
+  },
+  'sima-del-lago': {
+    puzzleModes: ['laberinto', 'acertijo', 'runas'],
+    rockFloors: [2],
+    pathFloors: [3],
+    ambushFloors: [1],
+    eventKinds: ['tesoro', 'bendicion', 'ninguno'],
+  },
+  'madriguera-de-musgo': {
+    puzzleModes: ['runas', 'laberinto', 'acertijo'],
+    rockFloors: [1, 3],
+    pathFloors: [],
+    ambushFloors: [2, 3],
+    eventKinds: ['ninguno', 'tesoro', 'eco'],
+  },
+  'prision-de-cristal': {
+    puzzleModes: ['acertijo', 'runas', 'laberinto'],
+    rockFloors: [2],
+    pathFloors: [1, 3],
+    ambushFloors: [1, 3],
+    eventKinds: ['eco', 'tesoro', 'bendicion'],
+  },
+  'foso-del-abismo': {
+    puzzleModes: ['laberinto', 'runas', 'acertijo'],
+    rockFloors: [3],
+    pathFloors: [2],
+    ambushFloors: [1, 2],
+    eventKinds: ['bendicion', 'ninguno', 'eco'],
+  },
+  'corazon-devorador': {
+    puzzleModes: ['runas', 'acertijo', 'laberinto'],
+    rockFloors: [1],
+    pathFloors: [3],
+    ambushFloors: [2],
+    eventKinds: ['ninguno', 'tesoro', 'bendicion'],
+  },
+  'galeria-maldita': {
+    puzzleModes: ['acertijo', 'laberinto', 'runas'],
+    rockFloors: [2, 3],
+    pathFloors: [1],
+    ambushFloors: [1, 3],
+    eventKinds: ['eco', 'ninguno', 'tesoro'],
+  },
+  'trono-prohibido': {
+    puzzleModes: ['laberinto', 'acertijo', 'runas'],
+    rockFloors: [3],
+    pathFloors: [1, 2],
+    ambushFloors: [1],
+    eventKinds: ['tesoro', 'eco', 'bendicion'],
+  },
+  'foso-antiguo': {
+    puzzleModes: ['runas', 'laberinto', 'acertijo'],
+    rockFloors: [1, 2],
+    pathFloors: [3],
+    ambushFloors: [2, 3],
+    eventKinds: ['ninguno', 'eco', 'tesoro'],
+  },
+  'santuario-abisal': {
+    puzzleModes: ['acertijo', 'runas', 'laberinto'],
+    rockFloors: [1],
+    pathFloors: [2, 3],
+    ambushFloors: [1, 2],
+    eventKinds: ['eco', 'tesoro', 'ninguno'],
+  },
+};

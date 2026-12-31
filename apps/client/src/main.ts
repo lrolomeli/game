@@ -159,6 +159,9 @@ class App implements GameBridge {
       onAdminSetLevel: (level) => {
         this.send({ type: 'admin:setLevel', level });
       },
+      onAdminSetRole: (role) => {
+        this.send({ type: 'admin:setRole', role });
+      },
       onAdminGod: (enabled) => {
         this.send({ type: 'admin:god', enabled });
       },
@@ -522,6 +525,14 @@ class App implements GameBridge {
         break;
       }
 
+      case 'portal:updated': {
+        if (!this.room) break;
+        this.room.portal = message.portal;
+        this.ui.updateRoom(this.room);
+        this.events.emit(EVENTS.portalUpdated, message.portal);
+        break;
+      }
+
       case 'player:attacked':
         this.events.emit(EVENTS.playerAttacked, message);
         break;
@@ -634,7 +645,12 @@ class App implements GameBridge {
   private applyProfile(profile: PlayerProfile): void {
     const previousLevel = this.profile?.level ?? 0;
     const previousRole = this.profile?.role;
+    const wasClassless = this.profile?.weapon === 'basic';
     this.profile = profile;
+    const classChanged =
+      (Boolean(previousRole) && previousRole !== profile.role) ||
+      (wasClassless && profile.weapon !== 'basic');
+    if (classChanged && this.room) this.events.emit(EVENTS.worldReload);
     if (previousRole && previousRole !== profile.role) this.keybinds = loadKeybinds(profile.role);
     if (Object.keys(this.keybinds).length === 0) this.keybinds = loadKeybinds(profile.role);
     if (this.session) {

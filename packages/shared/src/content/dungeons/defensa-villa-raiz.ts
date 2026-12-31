@@ -1,4 +1,5 @@
 import type { DungeonDef } from './types';
+import { DUNGEON_FEATURES } from './features';
 
 /** Primera mazmorra cooperativa: defiende el cristal de Villa Raíz. */
 export const DEFENSA_VILLA_RAIZ: DungeonDef = {
@@ -9,7 +10,7 @@ export const DEFENSA_VILLA_RAIZ: DungeonDef = {
   arenaMapId: 'plaza-sitiada',
   requiredLevel: 2,
   enemyLevel: 22,
-  minParty: 2,
+  minParty: 4,
   maxParty: 5,
   recommendedParty: 4,
   spawnPoints: [
@@ -112,6 +113,7 @@ export const DEFENSA_VILLA_RAIZ: DungeonDef = {
       { speciesId: 'charquito', count: 2 },
     ],
   },
+  features: DUNGEON_FEATURES['defensa-villa-raiz']!,
   startDelayMs: 4000,
   waveDelayMs: 3000,
   timeLimitMs: 1_800_000,

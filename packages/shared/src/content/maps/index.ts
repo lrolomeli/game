@@ -33,6 +33,7 @@ interface DungeonEntranceDef {
 
 /** Un guardián de mazmorra distinta en cada zona del mundo. */
 const DUNGEON_ENTRANCES: Partial<Record<MapId, DungeonEntranceDef>> = {
+  'villa-raiz': { name: 'Portal de la Defensa', x: 17, y: 8, sprite: 'npc_ranger', dungeonId: 'defensa-villa-raiz' },
   'ruta-1': { name: 'Vigía de la Ruta', x: 20, y: 11, sprite: 'npc_ranger', dungeonId: 'foso-de-la-ruta' },
   'claro-tranquilo': { name: 'Guía del Claro', x: 24, y: 9, sprite: 'npc_hermit', dungeonId: 'santuario-del-claro' },
   'bosque-de-musgo': { name: 'Guardiana Nima', x: 20, y: 11, sprite: 'npc_ranger', dungeonId: 'guarida-de-musgo' },
@@ -48,23 +49,12 @@ const DUNGEON_ENTRANCES: Partial<Record<MapId, DungeonEntranceDef>> = {
 };
 
 function withDungeonEntrance(map: GameMapDef): GameMapDef {
-  const entrance = DUNGEON_ENTRANCES[map.id];
-  if (!entrance) return map;
-  return {
-    ...map,
-    npcs: [
-      ...map.npcs,
-      {
-        id: `dungeon-${map.id}`,
-        name: entrance.name,
-        kind: 'dungeon',
-        x: entrance.x,
-        y: entrance.y,
-        sprite: entrance.sprite,
-        dungeonId: entrance.dungeonId,
-      },
-    ],
-  };
+  return map;
+}
+
+/** Mazmorra asociada a un mapa: los portales aparecen de forma dinámica en el mundo. */
+export function getMapDungeonId(mapId: MapId): string | null {
+  return DUNGEON_ENTRANCES[mapId]?.dungeonId ?? null;
 }
 
 /**

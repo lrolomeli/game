@@ -2,7 +2,15 @@ import type { DungeonDef } from './types';
 import { DEFENSA_VILLA_RAIZ } from './defensa-villa-raiz';
 import { ZONE_DUNGEONS } from './por-mapa';
 
-export type { DungeonBossDef, DungeonDef, DungeonEnemyDef, DungeonWaveDef } from './types';
+export type {
+  DungeonBossDef,
+  DungeonDef,
+  DungeonEnemyDef,
+  DungeonFeaturesDef,
+  DungeonFeatureEventKind,
+  DungeonWaveDef,
+} from './types';
+export { DUNGEON_FEATURES } from './features';
 
 export const DUNGEONS: Record<string, DungeonDef> = {
   'defensa-villa-raiz': DEFENSA_VILLA_RAIZ,

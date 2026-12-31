@@ -69,10 +69,10 @@ export const PANTANO_AMBAR_MAP: GameMapDef = {
   music: 'route',
   spawn: { x: 4, y: 12, dir: 'right' },
   exits: [
-    { x: 0, y: 12, toMapId: 'ciudad-ambar', toX: 15, toY: 1, toDir: 'up', requiredLevel: 1 },
-    { x: 0, y: 13, toMapId: 'ciudad-ambar', toX: 15, toY: 1, toDir: 'up', requiredLevel: 1 },
-    { x: 35, y: 12, toMapId: 'ruinas-ambar', toX: 32, toY: 10, toDir: 'right', requiredLevel: 8 },
-    { x: 35, y: 13, toMapId: 'ruinas-ambar', toX: 32, toY: 10, toDir: 'right', requiredLevel: 8 },
+    { x: 0, y: 12, toMapId: 'ciudad-ambar', toX: 15, toY: 4, toDir: 'down', requiredLevel: 1 },
+    { x: 0, y: 13, toMapId: 'ciudad-ambar', toX: 15, toY: 4, toDir: 'down', requiredLevel: 1 },
+    { x: 35, y: 12, toMapId: 'ruinas-ambar', toX: 29, toY: 10, toDir: 'right', requiredLevel: 8 },
+    { x: 35, y: 13, toMapId: 'ruinas-ambar', toX: 29, toY: 10, toDir: 'right', requiredLevel: 8 },
   ],
   npcs: [],
   nodes: [

@@ -311,6 +311,21 @@ function buildArena(cfg: ArenaConfig): { map: GameMapDef; meta: ArenaMeta } {
       if (i > count * 4) break;
     }
 
+    // Laberinto: muros con puertas irregulares forman pasillos, cámaras y rincones.
+    const mazeRng = makeRng(cfg.seed + attempt * 104729 + 77);
+    for (let y = 2; y < h - 2; y++) {
+      for (let x = 2; x < w - 2; x++) {
+        if (nearAltar(x, y)) continue;
+        if (isBlocked(grid[y][x])) continue;
+        const vertical = x % 4 === 0;
+        const horizontal = y % 4 === 0;
+        if (!vertical && !horizontal) continue;
+        const wallChance = vertical && horizontal ? 0.3 : 0.52;
+        if (mazeRng() >= wallChance) continue;
+        grid[y][x] = mazeRng() < 0.18 ? 'K' : 'T';
+      }
+    }
+
     grid[cy][cx] = 'K';
     // Garantiza salida alrededor del altar.
     for (const [dx, dy] of [

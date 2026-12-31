@@ -336,7 +336,7 @@ export function validateContent(): string[] {
     }
     if (def.spawnPoints.length === 0) err(`Mazmorra ${id}: sin puntos de aparición.`);
     if (!(def.altar.maxHp > 0)) err(`Mazmorra ${id}: vida del altar inválida.`);
-    if (def.minParty < 2) err(`Mazmorra ${id}: la party mínima debe ser 2.`);
+    if (def.minParty < 1) err(`Mazmorra ${id}: la party mínima debe ser al menos 1.`);
     if (def.maxParty < def.minParty || def.maxParty > 5) err(`Mazmorra ${id}: tamaño máximo de party inválido.`);
     if (def.recommendedParty < def.minParty || def.recommendedParty > def.maxParty) {
       err(`Mazmorra ${id}: recommendedParty fuera de rango.`);

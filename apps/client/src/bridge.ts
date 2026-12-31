@@ -56,6 +56,7 @@ export const EVENTS = {
   summonAttacked: 'world:summon-attacked',
   dungeonState: 'world:dungeon-state',
   dungeonResult: 'world:dungeon-result',
+  portalUpdated: 'world:portal-updated',
   levelUp: 'world:level-up',
   partyUpdated: 'world:party-updated',
   partyInvited: 'world:party-invited',

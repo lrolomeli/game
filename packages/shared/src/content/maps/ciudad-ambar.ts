@@ -66,8 +66,8 @@ export const CIUDAD_AMBAR_MAP: GameMapDef = {
   music: 'town',
   spawn: { x: 14, y: 11, dir: 'down' },
   exits: [
-    { x: 14, y: 19, toMapId: 'ruta-1', toX: 30, toY: 1, toDir: 'up', requiredLevel: 1 },
-    { x: 15, y: 19, toMapId: 'ruta-1', toX: 30, toY: 1, toDir: 'up', requiredLevel: 1 },
+    { x: 14, y: 19, toMapId: 'ruta-1', toX: 30, toY: 3, toDir: 'down', requiredLevel: 1 },
+    { x: 15, y: 19, toMapId: 'ruta-1', toX: 30, toY: 3, toDir: 'down', requiredLevel: 1 },
     { x: 14, y: 0, toMapId: 'pantano-ambar', toX: 4, toY: 12, toDir: 'down', requiredLevel: 1 },
     { x: 15, y: 0, toMapId: 'pantano-ambar', toX: 4, toY: 12, toDir: 'down', requiredLevel: 1 },
     { x: 31, y: 9, toMapId: 'ruinas-ambar', toX: 2, toY: 10, toDir: 'right', requiredLevel: 1 },
