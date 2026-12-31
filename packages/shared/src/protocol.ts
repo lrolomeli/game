@@ -45,6 +45,7 @@ export type ClientMessage =
       login?: boolean;
     }
   | { type: 'face'; dir: Direction }
+  | { type: 'chat:send'; text: string }
   | { type: 'move'; seq: number; x: number; y: number; dir: Direction }
   | { type: 'attack'; dir: Direction; secondary?: boolean }
   | { type: 'wild:capture'; spawnId: string }
@@ -189,6 +190,7 @@ export type ServerMessage =
   | { type: 'player:left'; playerId: string }
   | { type: 'player:moved'; playerId: string; seq: number; x: number; y: number; dir: Direction }
   | { type: 'player:faced'; playerId: string; dir: Direction }
+  | { type: 'chat:message'; playerId: string; playerName: string; role: RoleId; text: string }
   | { type: 'player:corrected'; seq: number; x: number; y: number; dir: Direction }
   | PlayerAttackedMessage
   | PlayerHurtMessage
@@ -268,6 +270,13 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
     case 'face':
       if (!isDirection(input.dir)) return null;
       return { type: 'face', dir: input.dir };
+
+    case 'chat:send': {
+      if (typeof input.text !== 'string' || input.text.length > 400) return null;
+      const text = input.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+      if (!text || text.length > 160) return null;
+      return { type: 'chat:send', text };
+    }
 
     case 'move':
       if (!isInt(input.seq) || !isInt(input.x) || !isInt(input.y) || !isDirection(input.dir)) return null;

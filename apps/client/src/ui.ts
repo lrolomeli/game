@@ -59,6 +59,7 @@ import {
   type DungeonStateSnapshot,
   type PartySnapshot,
   type RoomSnapshot,
+  type ServerMessage,
   type SkillDef,
   type SpeciesId,
   type WeaponId,
@@ -118,6 +119,7 @@ export interface UIActions {
   onAdminMana: () => void;
   onAdminResources: () => void;
   onDungeonEnter: (dungeonId: string) => void;
+  onChatSend: (text: string) => void;
   onKeybindsChanged: (binds: Record<string, string>) => void;
 }
 
@@ -342,6 +344,13 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
     </div>
     <div id="prompt" class="prompt hidden" aria-live="polite"></div>
   </div>
+  <div id="chat-panel" class="chat-panel hidden">
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
+    <form id="chat-form" class="chat-form hidden" autocomplete="off">
+      <input id="chat-input" class="chat-input" type="text" maxlength="160" placeholder="Mensaje para esta sala…" aria-label="Mensaje para esta sala" />
+      <span class="chat-hint">Enter envía · Esc cierra</span>
+    </form>
+  </div>
 </div>
 
 <div id="hud-bottom" class="hud-bottom hidden">
@@ -359,7 +368,7 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
   <div id="controls-hint" class="controls-hint hud-popover hidden">
     <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> moverse · <kbd>Espacio</kbd>/<kbd>J</kbd> atacar · <kbd>R</kbd> <span data-controls-secondary>Ataque Múltiple</span> (Nv. 30) · <kbd>E</kbd> interactuar</span>
     <span><kbd>1</kbd>–<kbd>5</kbd> habilidades · <kbd>H</kbd> poción · <kbd>V</kbd> poción de maná · <kbd>B</kbd> mochila · <kbd>Q</kbd> misiones</span>
-    <span><kbd>R</kbd>/<kbd>6</kbd>–<kbd>0</kbd>/<kbd>Z</kbd><kbd>X</kbd> ataques por nivel · <kbd>K</kbd> habilidades · <kbd>G</kbd> mapa · <kbd>Esc</kbd> cerrar</span>
+    <span><kbd>R</kbd>/<kbd>6</kbd>–<kbd>0</kbd>/<kbd>Z</kbd><kbd>X</kbd> ataques por nivel · <kbd>K</kbd> habilidades · <kbd>G</kbd> mapa · <kbd>Enter</kbd> chat de sala · <kbd>Esc</kbd> cerrar</span>
   </div>
 </div>
 
@@ -664,6 +673,9 @@ export class GameUI {
   private inspectedProfile: PlayerInspectProfile | null = null;
   private knownAccount: { token: string; name: string; channel: number } | null = null;
   private selectedDungeonId: string = DUNGEON_IDS[0];
+  private chatOpen = false;
+  private chatTimers = new Set<number>();
+  private chatRoomKey = '';
   private pendingInvite: { fromId: string; fromName: string; fromRole: string } | null = null;
   private lastResult: DungeonResultSummary | null = null;
 
@@ -966,6 +978,17 @@ export class GameUI {
       }
     });
 
+    this.byId<HTMLFormElement>('chat-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.sendChat();
+    });
+    this.byId<HTMLInputElement>('chat-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeChat();
+      }
+    });
     this.root.addEventListener('click', (event) => this.handleClick(event));
     this.root.addEventListener('dblclick', (event) => this.handleDoubleClick(event));
     window.addEventListener('keydown', (event) => this.handleGlobalKey(event));
@@ -1022,6 +1045,9 @@ export class GameUI {
     this.byId('minimap').classList.add('hidden');
     this.byId('prompt').classList.add('hidden');
     this.byId('downed-overlay').classList.add('hidden');
+    this.closeChat();
+    this.clearChatLog();
+    this.byId('chat-panel').classList.add('hidden');
     this.byId('join-screen').classList.remove('hidden');
     this.resetNotices();
     this.applyModalVisibility();
@@ -1384,6 +1410,18 @@ export class GameUI {
     }
     if (isTypingTarget(event.target)) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (
+      event.key === 'Enter' &&
+      !this.chatOpen &&
+      this.started &&
+      this.profile &&
+      !this.disconnected &&
+      this.modal === 'none'
+    ) {
+      event.preventDefault();
+      this.openChat();
+      return;
+    }
 
     if ((event.key === 'm' || event.key === 'M') && !this.disconnected) {
       this.actions.onToggleMute();
@@ -1468,6 +1506,72 @@ export class GameUI {
 
   hasBlockingModal(): boolean {
     return this.modal !== 'none' || this.disconnected;
+  }
+
+  isChatOpen(): boolean {
+    return this.chatOpen;
+  }
+
+  private openChat(): void {
+    if (!this.started || !this.profile || this.disconnected || this.modal !== 'none') return;
+    this.closeHudPopovers();
+    this.chatOpen = true;
+    this.byId('chat-panel').classList.remove('hidden');
+    this.byId('chat-form').classList.remove('hidden');
+    const input = this.byId<HTMLInputElement>('chat-input');
+    input.value = '';
+    input.focus();
+  }
+
+  private closeChat(): void {
+    this.chatOpen = false;
+    this.byId('chat-form').classList.add('hidden');
+    const input = this.byId<HTMLInputElement>('chat-input');
+    input.blur();
+    input.value = '';
+    if (this.byId('chat-log').children.length === 0) {
+      this.byId('chat-panel').classList.add('hidden');
+    }
+  }
+
+  private sendChat(): void {
+    const input = this.byId<HTMLInputElement>('chat-input');
+    const text = input.value.trim();
+    if (text) this.actions.onChatSend(text);
+    this.closeChat();
+  }
+
+  private clearChatLog(): void {
+    for (const timer of this.chatTimers) window.clearTimeout(timer);
+    this.chatTimers.clear();
+    const log = this.byId('chat-log');
+    if (log) log.innerHTML = '';
+  }
+
+  /** Muestra un mensaje efímero de la sala: desaparece solo y nunca se guarda. */
+  pushChatMessage(message: Extract<ServerMessage, { type: 'chat:message' }>): void {
+    if (!this.started) return;
+    const log = this.byId('chat-log');
+    const line = document.createElement('div');
+    line.className = `chat-line${message.playerId === this.profile?.id ? ' me' : ''}`;
+    const name = document.createElement('b');
+    name.textContent = message.playerName;
+    name.style.color = ROLES[message.role]?.color ?? '#ffe38a';
+    line.append(name, document.createTextNode(`: ${message.text}`));
+    log.appendChild(line);
+    while (log.children.length > 5) log.firstElementChild?.remove();
+    this.byId('chat-panel').classList.remove('hidden');
+    const timer = window.setTimeout(() => {
+      this.chatTimers.delete(timer);
+      line.classList.add('leaving');
+      window.setTimeout(() => {
+        line.remove();
+        if (!this.chatOpen && log.children.length === 0) {
+          this.byId('chat-panel').classList.add('hidden');
+        }
+      }, 650);
+    }, 14_000);
+    this.chatTimers.add(timer);
   }
 
   private applyModalVisibility(): void {
@@ -1951,6 +2055,13 @@ export class GameUI {
   }
 
   updateRoom(room: RoomSnapshot): void {
+    const nextKey = `${room.mapId}:${room.channel}`;
+    if (this.chatRoomKey && this.chatRoomKey !== nextKey) {
+      this.closeChat();
+      this.clearChatLog();
+      this.byId('chat-panel').classList.add('hidden');
+    }
+    this.chatRoomKey = nextKey;
     this.room = room;
     if (this.started) this.renderHud();
   }

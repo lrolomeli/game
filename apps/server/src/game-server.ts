@@ -680,13 +680,16 @@ export class GameServer {
         this.sendError(session, 'NOT_JOINED', 'Primero debes entrar en el juego.');
         return;
       }
-      if (session.profile.downed && message.type !== 'face') {
+      if (session.profile.downed && message.type !== 'face' && message.type !== 'chat:send') {
         this.sendError(session, 'DOWNED', 'Estás caído. Espera a que te resuciten o al final de la incursión.');
         return;
       }
       switch (message.type) {
         case 'face':
           this.handleFace(session, message.dir);
+          break;
+        case 'chat:send':
+          this.handleChatSend(session, message.text);
           break;
         case 'move':
           this.handleMove(session, message);
@@ -3124,6 +3127,20 @@ export class GameServer {
   }
 
   /* ---------------------------------- Movimiento y orientación ---------------------------------- */
+
+  /** Chat efímero de sala: sólo lo reciben los héroes en la misma ubicación; no se persiste. */
+  private handleChatSend(session: Session, text: string): void {
+    const profile = session.profile;
+    const room = this.currentRoom(session);
+    if (!profile || !room) return;
+    this.broadcast(room, {
+      type: 'chat:message',
+      playerId: profile.id,
+      playerName: profile.name,
+      role: profile.role,
+      text,
+    });
+  }
 
   private handleFace(session: Session, dir: Direction): void {
     const profile = session.profile!;

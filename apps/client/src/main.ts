@@ -197,6 +197,9 @@ class App implements GameBridge {
       onPartyKick: (playerId) => {
         this.send({ type: 'party:kick', playerId });
       },
+      onChatSend: (text) => {
+        this.send({ type: 'chat:send', text });
+      },
       onDungeonEnter: (dungeonId) => {
         this.send({ type: 'dungeon:enter', dungeonId });
       },
@@ -470,6 +473,10 @@ class App implements GameBridge {
         break;
       }
 
+      case 'chat:message':
+        this.ui.pushChatMessage(message);
+        break;
+
       case 'player:faced': {
         if (!this.room) break;
         const player = this.room.players.find((p) => p.id === message.playerId);
@@ -742,7 +749,14 @@ class App implements GameBridge {
   /* ---------------------------------- GameBridge ---------------------------------- */
 
   isWorldLocked(): boolean {
-    return !this.net?.isOpen || !this.profile || !this.room || this.ui.hasBlockingModal() || this.profile.downed;
+    return (
+      !this.net?.isOpen ||
+      !this.profile ||
+      !this.room ||
+      this.ui.hasBlockingModal() ||
+      this.ui.isChatOpen() ||
+      this.profile.downed
+    );
   }
 
   getRoom(): RoomSnapshot | null {

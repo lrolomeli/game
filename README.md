@@ -136,6 +136,7 @@ Si tenías una base de datos anterior se **migra automáticamente** al arrancar:
 | Abrir / cerrar habilidades del héroe | `K` o botón «Habilidades» de la cabecera |
 | Abrir / cerrar party | `P` |
 | Silenciar / reactivar música | `M` o botón `MUTE` |
+| Abrir chat de la sala (efímero, no se guarda) | `Enter` |
 | Cerrar tablón, diario, habilidades, party, mochila, trainer, mazmorra, resultado o tienda | `Esc` |
 
 No hay PvP, intercambios entre jugadores ni chat. Los jugadores no se bloquean entre sí; las criaturas salvajes, arbustos y NPCs sí ocupan casilla.
