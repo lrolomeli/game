@@ -101,6 +101,23 @@ Abre <http://localhost:3000>. El servidor sirve `apps/client/dist`, el WebSocket
 
 Para empezar de cero: para el servidor y borra `data/game.sqlite*`.
 
+### Docker Compose
+
+Con Docker y Docker Compose instalados, todo el juego (cliente compilado + servidor WebSocket + SQLite) se levanta con un solo servicio:
+
+```bash
+docker compose up -d --build     # construye la imagen y arranca en http://localhost:3000
+docker compose logs -f game      # logs del servidor
+docker compose ps                # estado y healthcheck (/api/health)
+docker compose down              # parar (el volumen raiz-data conserva la partida)
+```
+
+- La base SQLite vive en el volumen `raiz-data` (`/data/game.sqlite`), no en `data/` del repo. Para empezar de cero: `docker compose down -v` (borra el volumen) y `docker compose up -d --build`.
+- Actualizar: `git pull && docker compose up -d --build`.
+- Copia de seguridad: `docker compose cp game:/data/game.sqlite ./backup.sqlite`.
+- La imagen es multi-stage (`Dockerfile`): compila cliente y servidor con las dependencias de desarrollo y en runtime solo lleva Node 22, `ws` y los `dist`, corre como usuario `node` y expone el puerto `3000` (mapeado como `3000:3000` en `docker-compose.yml`).
+- Si lo despliegas en un servidor con dominio, pon un proxy inverso delante (Caddy/Nginx) que reenvíe `/` y `/ws` (WebSocket) al puerto `3000`.
+
 Si tenías una base de datos anterior se **migra automáticamente** al arrancar: de v1 (combate por turnos) a v4 conservando jugadores, criaturas (las 3 primeras al equipo, el resto a la mochila) y misiones; de v2 a v4 añadiendo `skill_points` y `player_skills`; de v3 a v4 añadiendo la columna `role` **derivada del arma** (`sword`→Guerrero, `staff`→Clérigo, `knife`→Asesino, `wand`→Hechicero, `bow`→Arquero, `gun`→Pistolero, `stars`→Invocador), haciendo **respec total** (`skill_points = level`, se borran las habilidades aprendidas) y creando `player_dungeon_clears` para el bonus de primer claro. Los personajes existentes conservan todo y ya pueden gastar sus puntos en el modal `K`.
 
 ## Cómo se juega
@@ -461,6 +478,8 @@ game/
 │   ├── CONTENT_GUIDE.md           # Recetas: criatura, mapa, rol, habilidad, mazmorra, misión, música…
 │   └── screenshots/
 ├── data/                          # SQLite en runtime (ignorado por git)
+├── Dockerfile                     # Imagen multi-stage (build + runtime con Node 22 y solo `ws`)
+├── docker-compose.yml             # Servicio `game` + volumen `raiz-data`
 └── README.md
 ```
 
