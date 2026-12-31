@@ -120,6 +120,7 @@ export interface UIActions {
   onAdminMana: () => void;
   onAdminResources: () => void;
   onAdminRequestPlayers: () => void;
+  onAdminMaxSkills: () => void;
   onAdminTeleportToPlayer: (playerId: string) => void;
   onAdminTeleportPlayerToMe: (playerId: string) => void;
   onDungeonEnter: (dungeonId: string) => void;
@@ -1200,6 +1201,10 @@ export class GameUI {
       this.actions.onAdminGod(!(this.profile?.adminGodMode ?? false));
       return;
     }
+    if (target.closest('[data-admin-maxskills]')) {
+      this.actions.onAdminMaxSkills();
+      return;
+    }
     if (target.closest('[data-admin-kill]')) {
       this.actions.onAdminKillAll();
       return;
@@ -1826,6 +1831,7 @@ export class GameUI {
           <button type="button" class="btn small" data-admin-heal>Curar al máximo</button>
           <button type="button" class="btn small" data-admin-mana>Restaurar maná</button>
           <button type="button" class="btn gold small" data-admin-resources>Dar recursos</button>
+          <button type="button" class="btn gold small" data-admin-maxskills>Maxear todas las habilidades</button>
         </div>
       </section>
       <section class="admin-section">

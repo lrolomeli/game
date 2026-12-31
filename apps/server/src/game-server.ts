@@ -814,6 +814,9 @@ export class GameServer {
         case 'admin:resources':
           this.handleAdminResources(session);
           break;
+        case 'admin:maxSkills':
+          this.handleAdminMaxSkills(session);
+          break;
       }
     } catch (error) {
       this.log(`Error procesando ${message.type} de ${session.profile?.name ?? '?'}: ${(error as Error).stack ?? error}`);
@@ -1189,6 +1192,29 @@ export class GameServer {
     this.sendProfile(session);
     this.pushPartyForPlayer(profile.id);
     this.sendNotice(session, `Maná restaurado al máximo (${profile.mana}/${profile.maxMana}).`, 'good');
+  }
+
+  private handleAdminMaxSkills(session: Session): void {
+    const profile = this.requireAdmin(session);
+    if (!profile) return;
+    const skills = skillsForRole(profile.role);
+    let count = 0;
+    for (const skill of skills) {
+      if (skill.maxRank > 0) {
+        profile.skills[skill.id] = skill.maxRank;
+        count += 1;
+      }
+    }
+    profile.skillPoints = 0;
+    profile.maxHp = maxHpWithSkills(profile);
+    profile.hp = profile.maxHp;
+    profile.maxMana = roleMaxMana(profile.role, profile.level);
+    profile.mana = profile.maxMana;
+    this.commitProfile(session);
+    this.sendProfile(session);
+    this.sendEffects(session);
+    this.pushPartyForPlayer(profile.id);
+    this.sendNotice(session, `Administrador: ${count} habilidades llevadas al rango máximo.`, 'good');
   }
 
   private handleAdminResources(session: Session): void {

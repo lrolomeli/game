@@ -188,6 +188,9 @@ class App implements GameBridge {
       onAdminRequestPlayers: () => {
         this.send({ type: 'admin:players' });
       },
+      onAdminMaxSkills: () => {
+        this.send({ type: 'admin:maxSkills' });
+      },
       onAdminTeleportToPlayer: (playerId) => {
         this.send({ type: 'admin:teleportToPlayer', playerId });
       },

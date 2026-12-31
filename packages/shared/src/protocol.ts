@@ -87,7 +87,8 @@ export type ClientMessage =
   | { type: 'admin:teleportPlayerToMe'; playerId: string }
   | { type: 'admin:heal' }
   | { type: 'admin:mana' }
-  | { type: 'admin:resources' };
+  | { type: 'admin:resources' }
+  | { type: 'admin:maxSkills' };
 
 /* ----------------------------- Servidor -> Cliente ----------------------------- */
 
@@ -464,6 +465,9 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
 
     case 'admin:resources':
       return { type: 'admin:resources' };
+
+    case 'admin:maxSkills':
+      return { type: 'admin:maxSkills' };
 
     default:
       return null;
