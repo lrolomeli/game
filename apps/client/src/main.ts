@@ -828,6 +828,7 @@ class App implements GameBridge {
       else if (target.npcKind === 'shop') this.ui.openShop('shop');
       else if (target.npcKind === 'trainer') this.ui.openTrainer();
       else if (target.npcKind === 'dungeon') this.ui.openDungeon(target.dungeonId);
+      else if (target.npcKind === 'chronicler') this.ui.openDungeon();
       else this.ui.openShop('forge');
     }
   }

@@ -5455,3 +5455,20 @@ kbd {
     display: none;
   }
 }
+
+.dungeon-guide {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 2px solid #3a2f47;
+  border-radius: 6px;
+  background: #21182a;
+  color: #f7f1df;
+  font-size: 12px;
+}
+
+.dungeon-guide ul {
+  margin: 6px 0 8px;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}

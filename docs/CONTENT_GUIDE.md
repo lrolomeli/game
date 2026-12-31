@@ -114,7 +114,7 @@ Para una **clase/rol nuevo** (arma nueva) hacen falta además: `RoleId`/`WeaponI
 
 ## Añadir un NPC o una salida
 
-- Los NPCs se declaran en `npcs` del mapa con `kind`: `board`, `healer`, `shop`, `forge`, `trainer` o `dungeon`. El servidor valida la cercanía para curar/comprar/forjar/aprender, aceptar o entregar pruebas de rol (junto a la Maestra Eira) o entrar en una mazmorra (junto al Capitán Dorn). El tablón sólo abre la vista de misiones; aceptar y entregar misiones normales es remoto.
+- Los NPCs se declaran en `npcs` del mapa con `kind`: `board`, `healer`, `shop`, `forge`, `trainer`, `dungeon` o `chronicler` (el Cronista de Mazmorras de Villa Raíz abre la ficha de cualquier mazmorra con sus 3 pruebas, clases obligatorias y pistas). El servidor valida la cercanía para curar/comprar/forjar/aprender, aceptar o entregar pruebas de rol (junto a la Maestra Eira) o entrar en una mazmorra (junto al Capitán Dorn). El tablón sólo abre la vista de misiones; aceptar y entregar misiones normales es remoto.
 - Las salidas se declaran en `exits` con `toMapId`, `toX`, `toY`, `toDir` y `requiredLevel`.
 - Los nodos de bayas se declaran en `nodes`; el servidor los regenera con `nodeRespawnMs` (45 s por defecto).
 

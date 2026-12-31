@@ -2817,10 +2817,11 @@ export class GameServer {
       if (memberProfile) this.notifyFriends(memberProfile.id);
     }
     this.sendDungeonState(room, run);
+    const firstChallenge = CHALLENGE_INFO[run.challengeKind];
     for (const memberSession of memberSessions) {
       this.sendNotice(
         memberSession,
-        `¡Comienza la defensa! 3 niveles, oleadas en ${Math.round(def.startDelayMs / 1000)} s · dificultad: ${scaling.label}${synergyBonus > 0 ? ` · sinergia de clases: +${Math.round(synergyBonus * 100)} % recompensas` : ''}.`,
+        `¡Comienza la incursión! Planta 1 · ${firstChallenge.title}: ${firstChallenge.hint} · dificultad: ${scaling.label}${synergyBonus > 0 ? ` · sinergia de clases: +${Math.round(synergyBonus * 100)} % recompensas` : ''}.`,
         'warn',
       );
     }
@@ -6023,9 +6024,13 @@ export class GameServer {
       });
     }
     this.sendDungeonState(room, run);
+    const floorInfo =
+      run.challengeKind === 'asedio'
+        ? this.dungeonPuzzleMeta(run.puzzleMode)
+        : CHALLENGE_INFO[run.challengeKind];
     this.broadcast(room, {
       type: 'notice',
-      message: `¡Descendéis al Nivel ${run.floorIndex}/${run.totalFloors}! ${this.dungeonPuzzleMeta(run.puzzleMode).title}: ${this.dungeonPuzzleMeta(run.puzzleMode).hint}`,
+      message: `¡Descendéis al Nivel ${run.floorIndex}/${run.totalFloors}! ${floorInfo.title}: ${floorInfo.hint}`,
       tone: 'good',
     });
   }

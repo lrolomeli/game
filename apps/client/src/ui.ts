@@ -597,7 +597,7 @@ const TEMPLATE = `<div id="hud-top" class="hud-top hidden">
         </div>
         <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
       </div>
-      <p class="modal-lead">La party comparte progreso de misiones en la misma sala y da +10 % de XP por miembro extra. Podréis entrar juntos en las mazmorras del Capitán Dorn.</p>
+      <p class="modal-lead">La party comparte progreso de misiones en la misma sala y da +10 % de XP por miembro extra. Podréis entrar juntos en las mazmorras a través de los portales del mundo; consulta al Cronista de Mazmorras en Villa Raíz.</p>
       <div id="party-invite-banner" class="party-invite-banner hidden"></div>
       <div id="party-content"></div>
       <form id="party-invite-form" class="party-invite-form" autocomplete="off">
@@ -970,6 +970,15 @@ export class GameUI {
 
     this.root.addEventListener('click', (event) => this.handleClick(event));
     this.root.addEventListener('dblclick', (event) => this.handleDoubleClick(event));
+    this.root.addEventListener('change', (event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !target.matches('[data-dungeon-select]')) return;
+      const select = target as HTMLSelectElement;
+      if (DUNGEONS[select.value]) {
+        this.selectedDungeonId = select.value;
+        this.renderDungeonModal();
+      }
+    });
     window.addEventListener('keydown', (event) => this.handleGlobalKey(event));
     this.refreshQuickLogin();
   }
@@ -3256,13 +3265,21 @@ export class GameUI {
               : missingCaps.length > 0
                 ? `Faltan clases: ${missingCaps.map((cap) => CAPABILITY_INFO[cap].rolesLabel).join(' / ')}`
                 : 'No se puede entrar ahora';
+    const dungeonOptions = DUNGEON_IDS.map(
+      (id) => `<option value="${id}" ${id === def.id ? 'selected' : ''}>${escapeHtml(DUNGEONS[id]!.name)}</option>`,
+    ).join('');
+    const challenges = dungeonChallenges(def);
     card.innerHTML = `
       <div class="modal-head">
         <div>
-          <p class="eyebrow">MAZMORRA DE LA ZONA · ${escapeHtml(def.name)}</p>
+          <p class="eyebrow">CRONISTA DE MAZMORRAS · ${escapeHtml(def.name)}</p>
           <h2 id="dungeon-title">${escapeHtml(def.name)}</h2>
         </div>
         <button type="button" class="btn ghost small" data-close-modal>Cerrar (Esc)</button>
+      </div>
+      <div class="shop-actions">
+        <label class="lv" for="dungeon-select">Mazmorra:</label>
+        <select id="dungeon-select" class="btn small" data-dungeon-select>${dungeonOptions}</select>
       </div>
       <p class="modal-lead">${escapeHtml(def.description)}</p>
       <div class="dungeon-facts">
@@ -3271,9 +3288,6 @@ export class GameUI {
         <span class="lv">Dificultad estimada: <strong>${scaling.label}</strong></span>
         <span class="lv">Enemigos: <strong>Nv. ${scaling.enemyLevel}</strong> · vida ×${scaling.enemyHpMultiplier.toFixed(2).replace('.', ',')} · daño ×${scaling.enemyDamageMultiplier.toFixed(2).replace('.', ',')}</span>
         <span class="lv">Oleadas: <strong>${def.waves.length}</strong> · Jefe final: <strong>${escapeHtml(def.boss.name)} Nv. ${def.boss.level}</strong></span>
-        <span class="lv">Pruebas por nivel: ${dungeonChallenges(def)
-          .map((kind, index) => `${index + 1}) ${escapeHtml(CHALLENGE_INFO[kind].title)}`)
-          .join(' · ')}</span>
         ${
           requiredCaps.length > 0
             ? `<span class="lv">Clases obligatorias: ${requiredCaps
@@ -3281,6 +3295,18 @@ export class GameUI {
                 .join(' · ')}${missingCaps.length > 0 ? ` · <span class="status-badge">Falta: ${missingCaps.map((cap) => escapeHtml(CAPABILITY_INFO[cap].rolesLabel)).join(', ')}</span>` : ''}</span>`
             : '<span class="lv">Clases obligatorias: <strong>ninguna</strong> (cualquier composición)</span>'
         }
+      </div>
+      <div class="dungeon-guide">
+        <strong>Guía de las 3 plantas</strong>
+        <ul>
+          ${challenges
+            .map(
+              (kind, index) =>
+                `<li><strong>Planta ${index + 1} · ${escapeHtml(CHALLENGE_INFO[kind].title)}</strong>: ${escapeHtml(CHALLENGE_INFO[kind].hint)}</li>`,
+            )
+            .join('')}
+        </ul>
+        <p class="reg-note">Las habilidades de clase se aprenden en Habilidades (K) y se usan con la tecla <kbd>7</kbd>. Los portales de mazmorra aparecen de vez en cuando en cada zona del mundo.</p>
       </div>
       <div class="party-list">${memberList}</div>
       <div class="shop-actions">
