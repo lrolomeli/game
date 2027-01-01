@@ -5,6 +5,9 @@ import { mulberry32, validateContent } from '@game/shared';
 import { createGameServer } from './game-server';
 
 const here = dirname(fileURLToPath(import.meta.url));
+// Carga `.env` de la raíz del repo sin pisar variables ya definidas en el entorno.
+const envPath = [resolve(here, '../../../.env'), resolve(process.cwd(), '.env')].find((candidate) => existsSync(candidate));
+if (envPath) process.loadEnvFile(envPath);
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '0.0.0.0';
 const dbPath = process.env.DB_PATH ?? resolve(process.cwd(), 'data/game.sqlite');

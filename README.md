@@ -98,7 +98,10 @@ Abre <http://localhost:3000>. El servidor sirve `apps/client/dist`, el WebSocket
 | `PORT` | `3000` | Puerto HTTP/WebSocket (`8787` en `npm run dev`) |
 | `HOST` | `0.0.0.0` | Interfaz de escucha |
 | `DB_PATH` | `./data/game.sqlite` | Archivo SQLite (o `:memory:`) |
+| `ADMIN_NAMES` | `Pelon` | Nombres de personajes administradores, separados por comas (se leen de `.env` en la raíz o del entorno) |
 | `GAME_RNG` | aleatorio | `zero` o una semilla numérica para tiradas reproducibles (pruebas manuales) |
+
+El servidor carga automáticamente `.env` de la raíz del repo (sin sobrescribir variables ya definidas en el entorno real). Hay una plantilla en `.env.example`; las variables del entorno tienen prioridad sobre el archivo. En Docker Compose el servicio lee `.env` mediante `env_file`.
 
 Para empezar de cero: para el servidor y borra `data/game.sqlite*`.
 
@@ -485,6 +488,7 @@ game/
 │   ├── CONTENT_GUIDE.md           # Recetas: criatura, mapa, rol, habilidad, mazmorra, misión, música…
 │   └── screenshots/
 ├── data/                          # SQLite en runtime (ignorado por git)
+├── .env / .env.example            # Configuración local (ADMIN_NAMES, puerto, SQLite…)
 ├── Dockerfile                     # Imagen multi-stage (build + runtime con Node 22 y solo `ws`)
 ├── docker-compose.yml             # Servicio `game` + volumen `raiz-data`
 └── README.md

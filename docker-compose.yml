@@ -8,11 +8,12 @@ services:
     restart: unless-stopped
     ports:
       - "8080:3000"
+    env_file:
+      - .env
     environment:
       PORT: 3000
       HOST: 0.0.0.0
       DB_PATH: /data/game.sqlite
-      ADMIN_NAMES: "Pelon,cessna"
     volumes:
       - raiz-data:/data
     healthcheck:
